@@ -2,7 +2,7 @@
 
 ## English
 
-Coloured light and world shadows for **Minecraft Java 26.3**. A vanilla resource pack with up to 128 lights in five shapes.
+Coloured light and world shadows for **Minecraft Java 26.3 and above**. A vanilla resource pack with up to 128 lights in five shapes.
 
 ### Start
 
