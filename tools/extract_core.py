@@ -1,4 +1,4 @@
-"""Rebuild Chroma core hooks from exact Minecraft 26.3 vanilla shaders.
+"""Rebuild Chroma core hooks from exact Minecraft 26.4 vanilla shaders.
 
 Generated files retain GLSL 330 and vanilla branches. Material hooks decode
 texture normal maps before native cutout/lighting, leaving post shaders intact.
@@ -191,26 +191,37 @@ SCREEN_OVERLAY_FRAGMENT_BRANCH = """
 
 ENTITY_CASTER_BRANCH = """
     #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS != 1 && CHROMA_TRANSPARENT_DEPTH_MASK && !defined(OIT)
-    // Improved Transparency ON routes blended entities through OIT. Only the
-    // remaining opaque/cutout draw may use unused framebuffer alpha metadata.
-    // Preserve native cutout, RGB, depth and all marker packets above. Mode 0/2
-    // excludes this entity-shader group from persistent caster acquisition;
-    // nonzero metadata still lets these surfaces receive Chroma lighting.
-    fragColor.a = 1.0 / 255.0;
+    // Mode 0/2 excludes covered entity surfaces from caster acquisition.
+    // Fractional coverage still belongs to native blending, including fades.
+    if (fragColor.a >= 254.5 / 255.0)
+        fragColor.a = 1.0 / 255.0;
     #endif
 """
 
 
 MATERIAL_INCLUDE = '#include <chroma:normal_material.glsl>\n'
-MATERIAL_BRANCH = """
+WORLD_MATERIAL_BRANCH = """
     #if !defined(OIT)
-    // The opaque framebuffer alpha carries only a material normal. RGB, depth,
-    // vanilla lighting and cutout coverage have already been resolved above.
-    // Improved Transparency routes blended world draws through OIT. Native
-    // cutout alpha after the discard is coverage, not an additional data code.
+    // Only solid/cutout pipelines have spare framebuffer alpha for normals.
+    // Native translucent terrain/block passes use ALPHA_CUTOUT=0.1 even
+    // without OIT; their alpha must retain the material's real coverage.
+    #ifdef ALPHA_CUTOUT
+    if (ALPHA_CUTOUT >= 0.5)
+    #endif
     if (ProjMat[2][3] != 0.0)
         fragColor.a = chromaMaterial.mapped ? chromaMaterialAlpha(chromaMaterial,
             chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat))) : 1.0;
+    #endif
+"""
+
+ENTITY_ITEM_MATERIAL_BRANCH = """
+    #if !defined(OIT)
+    // Item/entity cutout and blended pipelines can share shader defines.
+    // Leave native materials and fractional coverage untouched; only fully
+    // covered prepared texels may carry a material normal here.
+    if (ProjMat[2][3] != 0.0 && chromaMaterial.mapped && fragColor.a >= 254.5 / 255.0)
+        fragColor.a = chromaMaterialAlpha(chromaMaterial,
+            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat)));
     #endif
 """
 
@@ -233,10 +244,11 @@ def transform_material(shader: str, stage: str, *, terrain: bool = False,
         anchor = f'    gl_Position = ProjMat * ModelViewMat * vec4({position}, 1.0);\n'
         assert shader.count(anchor) == 1
         branch = '' if particle or overlay else f'    chromaMaterialEye = (ModelViewMat * vec4({position}, 1.0)).xyz;\n'
-        branch += '''    // Atlas mip 0/1 padding can shift the sprite off the 4x4 grid.
+        uv = 'vertexData.UV0' if terrain else 'UV0'
+        branch += f'''    // Atlas mip 0/1 padding can shift the sprite off the 4x4 grid.
     // Native pixel-aligned model UVs retain that phase at every vertex.
     chromaMaterialPhase = textureSize(Sampler0, 2).x > 0 ? ivec2(0) :
-        (ivec2(round(UV0 * vec2(textureSize(Sampler0, 0)))) & ivec2(3));
+        (ivec2(round({uv} * vec2(textureSize(Sampler0, 0)))) & ivec2(3));
 '''
         return shader.replace(anchor, anchor + branch)
 
@@ -268,7 +280,7 @@ def transform_material(shader: str, stage: str, *, terrain: bool = False,
         f'    ChromaMaterial chromaMaterial = {sample_material};\n'
         f'    vec4 color = chromaMaterial.color{modulation};\n')
     if not (particle or overlay):
-        branch = MATERIAL_BRANCH
+        branch = WORLD_MATERIAL_BRANCH if terrain or block else ENTITY_ITEM_MATERIAL_BRANCH
         if entity_caster:
             # Existing entity alpha 1 must keep priority in disabled/contact modes.
             branch = ('\n    #if CHROMA_STATIC_WORLD || CHROMA_ENTITY_SHADOWS == 1 || !CHROMA_TRANSPARENT_DEPTH_MASK\n'
@@ -438,7 +450,7 @@ def write_material_cores(jar: ZipFile, output: Path) -> None:
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--client-jar', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    parser.add_argument('--client-jar', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
     with ZipFile(args.client_jar) as jar:

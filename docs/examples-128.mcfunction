@@ -1,6 +1,6 @@
-# Chroma 26.3 — 128 independent lights / 128 независимых источника
-# Run once from the SAME position above a floor. It first removes only its own test lights.
-# Запустите один раз из ОДНОЙ позиции над полом. Перед созданием функция удалит только свои тестовые лампы.
+# Chroma 26.4 — 128 independent lights / 128 независимых источника
+# Run from one position above a floor. Use the tagged cleanup command at the end before repeating.
+# Выполните из одной позиции над полом. Перед повтором используйте команду очистки с тегом в конце файла.
 # Grid: 16 columns x 8 rows, 4-block spacing, 2 blocks above the origin.
 # Сетка: 16 столбцов x 8 рядов, шаг 4 блока, 2 блока над началом координат.
 # Five reusable models; unique colors. The entity tags are for cleanup only.
@@ -262,3 +262,6 @@ summon minecraft:item_display ~22 ~2 ~14 {Tags:["chroma.test128","chroma.test128
 summon minecraft:item_display ~26 ~2 ~14 {Tags:["chroma.test128","chroma.test128.127"],billboard:"fixed",item_display:"none",view_range:4f,width:0f,height:0f,item:{id:"minecraft:paper",count:1,components:{"minecraft:item_model":"chroma:marker","minecraft:custom_model_data":{colors:[16724865]}}},transformation:{translation:[0f,0f,0f],left_rotation:[0f,0f,0f,1f],scale:[3.5f,0.3f,1f],right_rotation:[0f,0f,0f,1f]}}
 # 128: marker_spot_narrow
 summon minecraft:item_display ~30 ~2 ~14 {Tags:["chroma.test128","chroma.test128.128"],billboard:"fixed",item_display:"none",view_range:4f,width:0f,height:0f,item:{id:"minecraft:paper",count:1,components:{"minecraft:item_model":"chroma:marker_spot_narrow","minecraft:custom_model_data":{colors:[3390975]}}},transformation:{translation:[0f,0f,0f],left_rotation:[0.7071068f,0f,0f,0.7071068f],scale:[3.5f,0.3f,1f],right_rotation:[0f,0f,0f,1f]}}
+
+# Cleanup before repeating / Очистка перед повтором
+# /kill @e[type=minecraft:item_display,tag=chroma.test128]

@@ -4,7 +4,8 @@ import com.mojang.math.Transformation;
 import net.minecraft.SharedConstants;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.NbtPathArgument.NbtPath;
-import net.minecraft.commands.functions.CommandFunction;
+import net.minecraft.commands.ParseContext;
+import net.minecraft.commands.arguments.ValidationWrapper;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.data.registries.VanillaRegistries;
@@ -15,6 +16,7 @@ import net.minecraft.resources.RegistryOps;
 import net.minecraft.server.Bootstrap;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.entity.Display;
+import net.minecraft.world.flag.FeatureFlags;
 import net.minecraft.world.item.ItemDisplayContext;
 import net.minecraft.world.item.Item;
 import java.nio.charset.StandardCharsets;
@@ -26,7 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.HashSet;
 
-/** Uses unmodified 26.3 command parsers and codecs. Never executes a command,
+/** Uses native 26.4 command parsers and codecs. Never executes a command,
  * starts a game/server, loads a world, or creates an entity. */
 public class CheckExamples {
     public static void main(String[] args) throws Exception {
@@ -37,9 +39,9 @@ public class CheckExamples {
         var world = VanillaRegistries.createWorldLookup();
         var registries = VanillaRegistries.createReloadableLookup(world);
         var ops = RegistryOps.create(NbtOps.INSTANCE, registries);
-        var dispatcher = new Commands(Commands.CommandSelection.ALL,
-                Commands.createValidationContext(registries)).getDispatcher();
-        var source = Commands.createCompilationContext(PermissionSet.ALL_PERMISSIONS);
+        var parser = Commands.createVanilla(Commands.CommandSelection.ALL, Commands.createValidationContext()).parseBox();
+        var source = new ParseContext.Simple(PermissionSet.ALL_PERMISSIONS, registries,
+                FeatureFlags.DEFAULT_FLAGS, ValidationWrapper.Provider.IMMEDIATE);
         var results = new ArrayList<Map<String, Object>>();
         var errors = new ArrayList<String>();
         int commands = 0, summons = 0, modifications = 0, downwardSpots = 0, flashlightDirections = 0, scopedFlashlightSelectors = 0;
@@ -64,7 +66,7 @@ public class CheckExamples {
                 command = Commands.trimOptionalPrefix(command);
                 String location = file + ":" + (i + 1);
                 try {
-                    CommandFunction.parseCommand(dispatcher, source, new StringReader(command));
+                    parser.parse(command, source).unpack();
                     if (file.startsWith("datapacks/chroma_flashlight/")) {
                         var selectors = java.util.regex.Pattern.compile("@e\\[[^\\]]+\\]").matcher(command);
                         while (selectors.find()) {

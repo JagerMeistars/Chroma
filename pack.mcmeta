@@ -1,13 +1,19 @@
 {
   "pack": {
-    "description": "Chroma 26.3",
+    "description": "Chroma 26.4 · Vulkan",
     "min_format": [
-      97,
-      1
+      104,
+      0
     ],
     "max_format": [
-      97,
-      1
+      104,
+      0
+    ]
+  },
+  "sodium": {
+    "ignored_shaders": [
+      "terrain.vsh",
+      "terrain.fsh"
     ]
   }
 }

@@ -1,25 +1,30 @@
-"""Offline validation with the installed Minecraft compiler and local GL driver.
+"""Validate the exact Minecraft 26.4 resources through its offline Vulkan compiler.
 
-Requires PrismLauncher with Java and Minecraft 26.3 already installed.
-Does not start or alter the game. Nothing is downloaded.
+The Mojang version JSON supplies the client checksum and matching Java libraries.
+The check saves Vulkan SPIR-V and game command-parse results under audit/native.
 """
 from pathlib import Path
 import argparse
-import copy
+import hashlib
 import json
 import os
-import re
+import platform
 import subprocess
+import sys
 import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = '26.4'
+AUDIT = ROOT / 'audit'
+PRISM = Path(os.environ.get('APPDATA', '.')) / 'PrismLauncher'
 
 
 def find_sodium_jar(prism, explicit=None):
-    """Use the installed 26.3 adapter dependency, never download one."""
-    candidates = [explicit] if explicit else sorted(
-        (prism / 'instances/26.3/minecraft/mods').glob('sodium*.jar'))
+    candidates = [explicit] if explicit else sorted({
+        *(AUDIT.glob('sodium-fabric-*+mc26.4.jar')),
+        *(prism / 'instances/26.4/minecraft/mods').glob('sodium*.jar'),
+    })
     matches = []
     for candidate in candidates:
         if not candidate.is_file():
@@ -28,162 +33,120 @@ def find_sodium_jar(prism, explicit=None):
             if 'assets/sodium/shaders/include/globals.glsl' in archive.namelist():
                 matches.append(candidate.resolve())
     if len(matches) != 1:
-        raise ValueError('Expected one installed Sodium JAR; select it with --sodium-jar.')
+        raise ValueError('Expected one Sodium 0.9.4 for Minecraft 26.4 JAR. Select it with --sodium-jar.')
     return matches[0]
 
 
-def clear_stages(directory):
-    # Only generated shaders in this check's own directory are removed.
-    directory.mkdir(parents=True, exist_ok=True)
-    for path in directory.iterdir():
-        if path.suffix in ('.vsh', '.fsh'):
-            path.unlink()
-
-
-def remap_sodium_samplers(source, destination):
-    """Model the engine's pipeline binding remap after independent translation.
-
-    Native translation auto-numbers descriptors separately for each stage.
-    Sodium's VS/FS samplers can thus get identical names but different types.
-    Rename only generated sampler identifiers, not any candidate shader source.
-    """
-    clear_stages(destination)
-    changed = []
-    for path in sorted(source.iterdir()):
-        if path.suffix not in ('.vsh', '.fsh'):
+def library_paths(prism, meta, metadata_dir):
+    native_suffix = 'natives-windows-arm64' if platform.machine().lower() == 'arm64' else 'natives-windows'
+    native_compiler = {'lwjgl', 'lwjgl-shaderc', 'lwjgl-spvc', 'jtracy'}
+    for entry in meta['libraries']:
+        artifact = entry.get('downloads', {}).get('artifact')
+        if not artifact:
             continue
-        shader = path.read_text(encoding='utf-8')
-        samplers = re.findall(r'\buniform\s+([iu]?sampler\w+)\s+(_uniform_\w+)\s*;', shader)
-        for kind, name in samplers:
-            renamed = name + '_' + path.suffix[1:]
-            shader = re.sub(r'\b' + re.escape(name) + r'\b', renamed, shader)
-            changed.append({'file': path.name, 'type': kind, 'old': name, 'new': renamed})
-        (destination / path.name).write_text(shader, encoding='utf-8')
-    return changed
+        group, name, version, *classifier = entry['name'].split(':')
+        if classifier and (classifier != [native_suffix] or name not in native_compiler):
+            continue
+        rules = entry.get('rules')
+        if rules and not any(rule['action'] == 'allow' and rule.get('os', {}).get('name', 'windows') == 'windows' for rule in rules):
+            continue
+        path = Path(artifact['path'])
+        candidates = [prism / 'libraries' / path, metadata_dir / 'libraries' / path]
+        if classifier and group == 'org.lwjgl':
+            # Prism stores LWJGL classifiers as separate artifact names.
+            prism_name = f'{name}-{classifier[0]}'
+            candidates.append(prism / 'libraries/org/lwjgl' / prism_name / version / f'{prism_name}-{version}.jar')
+        installed = next((p for p in candidates if p.is_file()), None)
+        if installed is None:
+            raise FileNotFoundError(f'Missing library {entry["name"]}: {artifact["url"]}')
+        yield installed.resolve()
+
+
+def argvalue(value):
+    return '"' + str(value).replace('\\', '/').replace('"', '\\"') + '"'
+
+
+def invoke(binary, argfile, arguments, log):
+    argfile.write_text('\n'.join(map(argvalue, arguments)) + '\n', encoding='utf-8')
+    work = argfile.parent / f'{argfile.stem}-work'
+    work.mkdir(exist_ok=True)
+    result = subprocess.run([str(binary), '@' + str(argfile)], cwd=work,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = result.stdout.decode('utf-8', errors='replace')
+    log.write_text(output, encoding='utf-8')
+    print(output, end='')
+    result.check_returncode()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--prism', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher')
-    parser.add_argument('--pack', type=Path, help='Validate an existing variant ZIP instead of the source assets')
-    parser.add_argument('--sodium-jar', type=Path, help='Installed Sodium JAR supplying the adapter includes')
+    parser.add_argument('--prism', type=Path, default=PRISM)
+    parser.add_argument('--client-jar', type=Path)
+    parser.add_argument('--client-metadata', type=Path, default=AUDIT / f'minecraft-{VERSION}.json')
+    parser.add_argument('--pack', type=Path, help='Validate an existing pack ZIP instead of source assets')
+    parser.add_argument('--sodium-jar', type=Path)
+    parser.add_argument('--vulkan', action='store_true', help='Vulkan validation is the default')
     args = parser.parse_args()
-    prism = args.prism
-    java = prism / 'java/java-runtime-epsilon/bin'
-    jar = prism / 'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar'
-    meta = json.loads((prism / 'meta/net.minecraft/26.3.json').read_text(encoding='utf-8'))
-    report = ROOT / 'audit'
-    report.mkdir(exist_ok=True)
+    sys.stdout.reconfigure(errors='backslashreplace')
+
+    metadata = args.client_metadata.resolve()
+    meta = json.loads(metadata.read_text(encoding='utf-8'))
+    installed_jar = args.prism / f'libraries/com/mojang/minecraft/{VERSION}/minecraft-{VERSION}-client.jar'
+    audit_jar = metadata.parent / f'minecraft-{VERSION}-client.jar'
+    jar = (args.client_jar or (installed_jar if installed_jar.is_file() else audit_jar)).resolve()
+    with jar.open('rb') as stream:
+        sha1 = hashlib.file_digest(stream, 'sha1').hexdigest()
+    if meta.get('id') != VERSION or sha1 != meta['downloads']['client']['sha1']:
+        raise ValueError(f'Client checksum does not match the Mojang {VERSION} metadata: {jar}')
+
+    report = AUDIT / 'native'
     classes = report / 'classes'
-    classes.mkdir(exist_ok=True)
-    libraries = [jar, classes]
-    for lib in meta['libraries']:
-        parts = lib['name'].split(':')
-        group, artifact, version = parts[:3]
-        name = artifact + '-' + version + ('' if len(parts) == 3 else '-' + parts[3]) + '.jar'
-        path = prism / 'libraries' / group.replace('.', '/') / artifact / version / name
-        if path.exists():
-            libraries.append(path)
-    for path in (prism / 'libraries/org/lwjgl').rglob('*3.4.3*.jar'):
-        if not any(t in path.name for t in ('linux', 'macos', 'arm64', 'x86')):
-            libraries.append(path)
-    cp = ';'.join(str(p) for p in dict.fromkeys(libraries))
-    sources = [ROOT / 'tools' / (s + '.java') for s in ('ValidatePack', 'ReproduceClientShaders', 'CheckExamples')]
-    subprocess.run([str(java / 'javac.exe'), '-encoding', 'UTF-8', '-cp', cp, '-d', str(classes), *map(str, sources)], check=True)
-    # The installed older GLFW runtime provides a hidden OpenGL context. Keep it
-    # separate from the game's 3.4.3 SDL runtime to avoid mixing LWJGL versions.
-    gpu_libraries = [classes]
-    for artifact in ('lwjgl', 'lwjgl-natives-windows', 'lwjgl-opengl', 'lwjgl-opengl-natives-windows', 'lwjgl-glfw', 'lwjgl-glfw-natives-windows'):
-        gpu_libraries.append(prism / 'libraries/org/lwjgl' / artifact / '3.4.1' / (artifact + '-3.4.1.jar'))
-    gpu_cp = ';'.join(map(str, gpu_libraries))
-    subprocess.run([str(java / 'javac.exe'), '-encoding', 'UTF-8', '-cp', gpu_cp, '-d', str(classes),
-                    str(ROOT / 'tools/CheckDriver.java'), str(ROOT / 'tools/CheckNormalMaterials.java')], check=True)
+    classes.mkdir(exist_ok=True, parents=True)
+    stages = Path(tempfile.mkdtemp(prefix='spirv-', dir=report))
+    print(f'Vulkan SPIR-V: {stages}')
     archive = args.pack.resolve() if args.pack else report / 'candidate.zip'
     if not args.pack:
-        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as z:
-            z.write(ROOT / 'pack.mcmeta', 'pack.mcmeta')
-            for p in sorted((ROOT / 'assets').rglob('*')):
-                if p.is_file():
-                    z.write(p, p.relative_to(ROOT).as_posix())
-    stages = report / 'roundtrip'
-    driver_args = [stages]
-    vanilla_archive = archive
-    sodium_jar = None
-    normal_maps_enabled = '1'
-    with zipfile.ZipFile(archive) as z:
-        names = set(z.namelist())
-        if any(name.startswith('assets/sodium/') for name in names):
-            sodium_jar = find_sodium_jar(prism, args.sodium_jar)
-            vanilla_archive = report / 'candidate-vanilla-validation.zip'
-            with zipfile.ZipFile(vanilla_archive, 'w', zipfile.ZIP_DEFLATED) as native:
-                for entry in z.infolist():
-                    if not entry.filename.startswith('assets/sodium/'):
-                        native.writestr(copy.copy(entry), z.read(entry))
-            print('Vanilla generic shader check excludes assets/sodium; the adapter is checked separately below.')
-        settings = 'assets/chroma/shaders/include/settings.glsl'
-        shadow_config = 'assets/chroma/shaders/include/shadow_config.glsl'
-        config_name = settings if settings in names else shadow_config
-        normal_config = settings if settings in names else 'assets/chroma/shaders/include/normal_config.glsl'
-        if normal_config in names:
-            normal_setting = re.search(r'^\s*#define\s+CHROMA_NORMAL_MAPS\s+([01])(?:\s*//[^\n]*)?\s*$', z.read(normal_config).decode('utf-8'), re.M)
-            if not normal_setting:
-                raise ValueError(f'Cannot read CHROMA_NORMAL_MAPS from {normal_config}')
-            normal_maps_enabled = normal_setting[1]
-        if shadow_config in names:
-            config = z.read(config_name).decode('utf-8')
-            enabled = re.search(r'^\s*#define\s+CHROMA_SHADOWS_ENABLED\s+([01])(?:\s*//[^\n]*)?\s*$', config, re.M)
-            if not enabled:
-                raise ValueError(f'Cannot read CHROMA_SHADOWS_ENABLED from {config_name}')
-            chain = json.loads(z.read('assets/minecraft/post_effect/end_of_frame.json'))
-            shadow_passes = [f'post_pass_{i:03d}.vsh' for i, p in enumerate(chain['passes'])
-                             if p['output'].startswith(('voxel', 'shadow_', 'surface_normal', 'vacancy_'))]
-            shade = next(i for i, p in enumerate(chain['passes']) if p['fragment_shader'] == 'chroma:post/shade')
-            assert shadow_passes, 'No shadow passes checked'
-            driver_args += [enabled[1], ','.join(shadow_passes), f'post_pass_{shade:03d}.vsh']
-    clear_stages(stages)
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as pack:
+            pack.write(ROOT / 'pack.mcmeta', 'pack.mcmeta')
+            for path in sorted((ROOT / 'assets').rglob('*')):
+                if path.is_file():
+                    pack.write(path, path.relative_to(ROOT).as_posix())
+    with zipfile.ZipFile(archive) as pack:
+        needs_sodium = any(name.startswith('assets/sodium/') for name in pack.namelist())
 
-    def run(name, parameters, label=None):
-        label = label or name
-        argfile = report / (label + '.args')
-        run_cp = gpu_cp if name in ('CheckDriver', 'CheckNormalMaterials') else cp
-        argfile.write_text('--enable-native-access=ALL-UNNAMED\n-Xmx2G\n-Dorg.lwjgl.system.stackSize=1024\n-cp\n"' + run_cp.replace('\\', '/') + '"\n' + name + '\n', encoding='utf-8')
-        result = subprocess.run([str(java / 'java.exe'), '@' + str(argfile), *map(str, parameters)], cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        log = result.stdout.decode('utf-8', errors='replace')
-        (report / (label + '.log')).write_text(log, encoding='utf-8')
-        print(log[-6000:])
-        result.check_returncode()
+    java = args.prism / 'java' / meta['javaVersion']['component'] / 'bin'
+    libraries = [jar, classes, *library_paths(args.prism, meta, metadata.parent)]
+    tools = ROOT / 'tools'
+    sources = [tools / 'ValidatePack.java', tools / 'CheckExamples.java']
+    sodium = None
+    if needs_sodium:
+        sodium = find_sodium_jar(args.prism, args.sodium_jar)
+        libraries.append(sodium)
+        sources.append(tools / 'SodiumShaderCheck.java')
+    classpath = os.pathsep.join(map(str, libraries))
+    invoke(java / 'javac.exe', report / 'javac.args',
+           ['-encoding', 'UTF-8', '-cp', classpath, '-d', classes, *sources], report / 'javac.log')
+    runtime = ['--enable-native-access=ALL-UNNAMED', '-Xmx2G', '-Dorg.lwjgl.system.stackSize=1024', '-cp', classpath]
 
-    run('ValidatePack', [vanilla_archive, jar])
-    run('ReproduceClientShaders', [vanilla_archive, jar, stages])
-    run('CheckDriver', driver_args)
-    if sodium_jar:
-        subprocess.run([str(java / 'javac.exe'), '-encoding', 'UTF-8', '-cp', cp, '-d', str(classes),
-                        str(ROOT / 'tools/SodiumShaderCheck.java')], check=True)
-        sodium_stages = report / 'sodium-roundtrip'
-        sodium_driver = report / 'sodium-driver'
-        clear_stages(sodium_stages)
-        run('SodiumShaderCheck', [archive, jar, sodium_stages, sodium_jar])
-        remapping = remap_sodium_samplers(sodium_stages, sodium_driver)
-        (report / 'sodium-driver-remap.json').write_text(json.dumps({
-            'reason': remap_sodium_samplers.__doc__, 'samplers': remapping,
-            'candidate_modified': False,
-        }, indent=2) + '\n', encoding='utf-8')
-        run('CheckDriver', [sodium_driver], 'CheckSodiumDriver')
-    # The material GPU check must use the selected archive, not a different
-    # working tree when --pack was passed. Extract only its shader includes.
-    with tempfile.TemporaryDirectory(prefix='native-materials-', dir=report) as directory:
-        material_root = Path(directory)
-        with zipfile.ZipFile(archive) as z:
-            for name in z.namelist():
-                if name.startswith('assets/chroma/shaders/include/') and name.endswith('.glsl'):
-                    target = (material_root / name).resolve()
-                    if not target.is_relative_to(material_root.resolve()):
-                        raise ValueError(f'Unsafe shader archive path: {name}')
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(z.read(name))
-        run('CheckNormalMaterials', [material_root, normal_maps_enabled])
-    # Command examples and bilingual guides belong to the repository, not the RP.
-    run('CheckExamples', [ROOT, report / 'examples-validation.json'])
+    def run(name, *values):
+        invoke(java / 'java.exe', report / f'{name}.args',
+               [*runtime, name, *values], report / f'{name}.log')
+
+    # Run independently so a shader failure still leaves the command report.
+    failed = []
+    checks = [
+        ('CheckExamples', [ROOT, report / 'examples-validation.json']),
+        ('ValidatePack', [archive, jar, stages / 'vanilla']),
+    ]
+    if sodium:
+        checks.append(('SodiumShaderCheck', [archive, jar, sodium, stages / 'sodium']))
+    for name, values in checks:
+        try:
+            run(name, *values)
+        except subprocess.CalledProcessError:
+            failed.append(name)
+    if failed:
+        raise SystemExit(f'Validation failed: {", ".join(failed)}')
 
 
 if __name__ == '__main__':

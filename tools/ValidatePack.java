@@ -1,152 +1,259 @@
-import java.nio.*;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.*;
-import java.util.*;
-import java.util.zip.*;
-import com.google.gson.*;
-import com.mojang.serialization.JsonOps;
-import com.mojang.renderpearl.api.pipeline.ShaderSource.CachedIncludeSource;
+import com.google.gson.JsonParser;
+import com.mojang.blaze3d.pipeline.PipelineBuilder;
+import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.blaze3d.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.device.DeviceFeatures;
+import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.DeviceType;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.RenderPassLayout;
 import com.mojang.renderpearl.api.pipeline.ShaderType;
+import com.mojang.renderpearl.api.pipeline.UniformType;
 import com.mojang.renderpearl.frontend.shaders.SPIRVModule;
-import net.minecraft.resources.Identifier;
+import com.mojang.serialization.JsonOps;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.lang.reflect.Proxy;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.zip.ZipFile;
+import net.minecraft.SharedConstants;
+import net.minecraft.client.CloudStatus;
+import net.minecraft.client.renderer.PostChain;
 import net.minecraft.client.renderer.PostChainConfig;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.server.packs.metadata.pack.PackFormat;
+import net.minecraft.client.renderer.RenderPassLayouts;
+import net.minecraft.client.renderer.ShaderManager.PipelineCompilationContext;
+import net.minecraft.client.renderer.pipeline.RenderPipelines;
+import net.minecraft.client.renderer.state.OptionsRenderState;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackType;
-import org.lwjgl.util.shaderc.*;
-import static org.lwjgl.util.shaderc.Shaderc.*;
-import static org.lwjgl.system.MemoryUtil.*;
+import net.minecraft.server.packs.metadata.pack.PackFormat;
 
-public class ValidatePack {
-    static ZipFile pack, vanilla;
-    static Map<String, CachedIncludeSource> includes = new HashMap<>();
-    static Map<String, Set<String>> samplers = new HashMap<>();
-    static int failures = 0;
-    static String read(String path) throws Exception {
-        ZipFile z = pack.getEntry(path) != null ? pack : vanilla;
-        var entry = z.getEntry(path);
-        if (entry == null) throw new IllegalArgumentException("Missing resource: " + path);
-        return new String(z.getInputStream(entry).readAllBytes(), StandardCharsets.UTF_8);
-    }
-    static String shaderPath(String id, String ext) {
-        var i = Identifier.parse(id);
-        return "assets/" + i.getNamespace() + "/shaders/" + i.getPath() + ext;
-    }
-    static void fail(String text) { failures++; System.out.println("FAIL " + text); }
-    public static void main(String[] args) throws Exception {
-        pack = new ZipFile(args[0]); vanilla = new ZipFile(args[1]);
-        long compiler = shaderc_compiler_initialize();
-        long options = shaderc_compile_options_initialize();
-        // These settings match 26.3 GlslCompiler.createBaseShaderOptions().
-        // Both Minecraft render backends compile GLSL to Vulkan 1.2 SPIR-V first.
-        shaderc_compile_options_set_target_env(options, shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-        shaderc_compile_options_set_auto_bind_uniforms(options, true);
-        shaderc_compile_options_set_preserve_bindings(options, false);
-        shaderc_compile_options_set_generate_debug_info(options);
-        shaderc_compile_options_set_optimization_level(options, shaderc_optimization_level_zero);
-        ShadercIncludeResolve resolver = ShadercIncludeResolve.create((u, name, type, source, depth) -> {
-            String id = memUTF8(name);
+/** Compiles with Minecraft's Vulkan settings and validates native pipeline bindings. */
+public final class ValidatePack {
+    static final class Resources implements ShaderSource {
+        private final List<ZipFile> layers;
+        private final Map<Identifier, CachedIncludeSource> includes = new HashMap<>();
+
+        Resources(ZipFile... layers) {
+            this.layers = List.of(layers);
+        }
+
+        boolean overrides(Identifier shader, ShaderType type) {
+            return layers.getFirst().getEntry(shaderPath(shader, type)) != null;
+        }
+
+        String read(String path) {
+            for (var layer : layers) {
+                var entry = layer.getEntry(path);
+                if (entry == null) continue;
+                try (var stream = layer.getInputStream(entry)) {
+                    return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            }
+            throw new IllegalArgumentException("Missing resource: " + path);
+        }
+
+        private static String shaderPath(Identifier id, ShaderType type) {
+            String extension = type == ShaderType.VERTEX ? ".vsh" : ".fsh";
+            return "assets/" + id.getNamespace() + "/shaders/" + id.getPath() + extension;
+        }
+
+        @Override
+        public String getShader(Identifier id, ShaderType type) {
+            return read(shaderPath(id, type));
+        }
+
+        @Override
+        public CachedIncludeSource getInclude(Identifier id) {
             return includes.computeIfAbsent(id, key -> {
                 try {
-                    Identifier i = Identifier.parse(key);
-                    return CachedIncludeSource.create(i, read("assets/" + i.getNamespace() + "/shaders/include/" + i.getPath()));
-                } catch (Exception e) { return CachedIncludeSource.createError(e.toString()); }
-            }).includeResultPtr();
-        });
-        ShadercIncludeResultRelease release = ShadercIncludeResultRelease.create((u, result) -> {});
-        shaderc_compile_options_set_include_callbacks(options, resolver, release, 0);
-        Set<String> shaderPaths = new TreeSet<>();
-        List<Map.Entry<String, JsonObject>> configs = new ArrayList<>();
-        var entries = pack.entries();
-        while (entries.hasMoreElements()) {
-            String path = entries.nextElement().getName();
-            if (path.endsWith(".fsh") || path.endsWith(".vsh")) shaderPaths.add(path);
-            if (path.contains("/post_effect/") && path.endsWith(".json")) {
-                JsonObject json = JsonParser.parseString(read(path)).getAsJsonObject();
-                configs.add(Map.entry(path, json));
-                var decoded = PostChainConfig.CODEC.parse(JsonOps.INSTANCE, json);
-                if (decoded.error().isPresent()) fail(path + ": " + decoded.error().get());
-                for (var elem : json.getAsJsonArray("passes")) {
-                    var pass = elem.getAsJsonObject();
-                    shaderPaths.add(shaderPath(pass.get("vertex_shader").getAsString(), ".vsh"));
-                    shaderPaths.add(shaderPath(pass.get("fragment_shader").getAsString(), ".fsh"));
+                    String path = "assets/" + key.getNamespace() + "/shaders/include/" + key.getPath();
+                    return CachedIncludeSource.create(key, read(path));
+                } catch (IllegalArgumentException | UncheckedIOException ex) {
+                    return CachedIncludeSource.createError(ex.toString());
+                }
+            });
+        }
+
+        @Override
+        public void close() {
+            includes.values().forEach(CachedIncludeSource::close);
+        }
+    }
+
+    static final class VulkanCompiler implements AutoCloseable {
+        private static final DeviceInfo VULKAN = new DeviceInfo(
+                "Offline Vulkan check", "", "", true, "Vulkan", 1.0f, null,
+                new DeviceFeatures(false, false, true, true, true, true, true, true, true),
+                Set.of(), new HintsAndWorkarounds(false, false, false, false), DeviceType.OTHER);
+        private final Path output;
+        private final PipelineBuilder builder;
+        private int pipelines;
+        private int stages;
+        private int failures;
+
+        VulkanCompiler(Path output) throws IOException {
+            this.output = Files.createDirectories(output);
+            var device = (GpuDevice) Proxy.newProxyInstance(GpuDevice.class.getClassLoader(),
+                    new Class<?>[] {GpuDevice.class}, (proxy, method, args) -> switch (method.getName()) {
+                        case "getDeviceInfo" -> VULKAN;
+                        case "createSpvModule" -> new SPIRVModule((String) args[0], (ByteBuffer) args[1],
+                                (ShaderType) args[2], (String) args[3]);
+                        case "compilePipeline" -> {
+                            save((CompiledRenderPipeline.CreateInfo) args[0]);
+                            yield CompiledRenderPipeline.Pending.NULL;
+                        }
+                        default -> throw new UnsupportedOperationException(method.getName());
+                    });
+            builder = new PipelineBuilder(device);
+        }
+
+        private void save(CompiledRenderPipeline.CreateInfo pipeline) {
+            for (var module : pipeline.shaders()) {
+                var buffer = module.spv().duplicate();
+                var bytes = new byte[buffer.remaining()];
+                buffer.get(bytes);
+                // SPIR-V byte order is little-endian on the supported desktop clients.
+                if (bytes.length < 20 || bytes.length % 4 != 0
+                        || bytes[0] != 3 || bytes[1] != 2 || bytes[2] != 35 || bytes[3] != 7) {
+                    throw new IllegalStateException("Invalid SPIR-V header: " + module.name());
+                }
+                String safeName = pipeline.name().replaceAll("[^a-zA-Z0-9_-]", "_");
+                String file = "%04d-%s-%s.spv".formatted(pipelines, safeName, module.type().name().toLowerCase(java.util.Locale.ROOT));
+                try {
+                    Files.write(output.resolve(file), bytes);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+                stages++;
+            }
+            pipelines++;
+        }
+
+        void check(RenderPipeline pipeline, RenderPassLayout.Subpass subpass, Resources source) {
+            int before = pipelines;
+            // PipelineBuilder owns and closes the SPIR-V modules after the callback.
+            builder.compilePipeline(pipeline, subpass, source);
+            if (before == pipelines) {
+                failures++;
+                System.err.println("VULKAN FAILED " + pipeline.getLocation() + " " + pipeline.getShaderDefines());
+            }
+        }
+
+        void report(String kind) {
+            System.out.printf("VULKAN %s pipelines=%d stages=%d failures=%d%n", kind, pipelines, stages, failures);
+            if (failures != 0 || pipelines == 0 || stages < 2) {
+                throw new IllegalStateException("Vulkan pipeline validation failed");
+            }
+        }
+
+        @Override
+        public void close() {
+            builder.close();
+        }
+    }
+
+    private record PipelineVariant(Identifier location, Map<ShaderType, Identifier> shaders,
+                                   net.minecraft.client.renderer.ShaderDefines defines, RenderPassLayout.Subpass subpass) {}
+
+    private static void checkCore(Resources source, VulkanCompiler compiler) {
+        var keys = new LinkedHashSet<>(RenderPipelines.staticPipelinesToPrecompile().toList());
+        for (boolean fog : List.of(false, true)) {
+            for (boolean transparency : List.of(false, true)) {
+                for (boolean multidraw : List.of(false, true)) {
+                    var options = new OptionsRenderState();
+                    options.improvedFog = fog;
+                    options.improvedTransparency = transparency;
+                    options.cloudStatus = CloudStatus.FANCY;
+                    keys.addAll(RenderPipelines.dynamicPipelinesToPrecompile(
+                            new PipelineCompilationContext(options, multidraw)).toList());
+                    options.cutoutLeaves = true;
+                    keys.addAll(RenderPipelines.dynamicPipelinesToPrecompile(
+                            new PipelineCompilationContext(options, multidraw)).toList());
                 }
             }
         }
-        System.out.println("POST_CHAIN_JSONS " + configs.size());
-        var metadata = PackFormat.packCodec(PackType.CLIENT_RESOURCES).codec().parse(JsonOps.INSTANCE, JsonParser.parseString(read("pack.mcmeta")).getAsJsonObject().get("pack"));
-        if (metadata.error().isPresent()) fail("pack.mcmeta: " + metadata.error().get());
-        else System.out.println("PACK_FORMAT " + metadata.result().get());
-        int compiled = 0;
-        for (String path : shaderPaths) {
-            boolean vertex = path.endsWith(".vsh");
-            long stageOptions = options;
-            // This native shader exists only as an OIT pipeline. Its wavelet
-            // declarations require the installed pipeline's actual defines.
-            if (path.equals("assets/minecraft/shaders/core/oit_composite.fsh")) {
-                stageOptions = shaderc_compile_options_clone(options);
-                final long oitOptions = stageOptions;
-                var defines = RenderPipelines.OIT_COMPOSITE.getShaderDefines();
-                defines.values().forEach((k,v) -> shaderc_compile_options_add_macro_definition(oitOptions,k,v));
-                defines.flags().forEach(k -> shaderc_compile_options_add_macro_definition(oitOptions,k,""));
+
+        var variants = new HashSet<PipelineVariant>();
+        var exercised = new HashSet<Identifier>();
+        for (var key : keys) {
+            var pipeline = key.pipeline();
+            var shaders = pipeline.getShaders();
+            if (shaders.entrySet().stream().noneMatch(stage -> source.overrides(stage.getValue(), stage.getKey()))) {
+                continue;
             }
-            long result = shaderc_compile_into_spv(compiler, read(path), vertex ? shaderc_vertex_shader : shaderc_fragment_shader, path, "main", stageOptions);
-            if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) {
-                fail(path + "\n" + shaderc_result_get_error_message(result));
-            } else {
-                compiled++;
-                ByteBuffer bytes = shaderc_result_get_bytes(result);
-                ByteBuffer copy = memAlloc(bytes.remaining()); copy.put(bytes).flip();
-                try (SPIRVModule module = new SPIRVModule(copy, vertex ? ShaderType.VERTEX : ShaderType.FRAGMENT)) {
-                    var reflect = module.reflect();
-                    Set<String> required = new TreeSet<>();
-                    for (var descriptor : reflect.descriptors())
-                        if (descriptor.name().endsWith("Sampler")) required.add(descriptor.name());
-                    samplers.put(path, required);
-                    System.out.println("COMPILED " + path + " SAMPLERS " + required);
-                }
-            }
-            shaderc_result_release(result);
-            if (stageOptions != options) shaderc_compile_options_release(stageOptions);
-        }
-        int terrainVariants = 0;
-        for (String[] defines : List.of(new String[]{"ALPHA_CUTOUT=0.5"}, new String[]{"ALPHA_CUTOUT=0.5", "MULTIDRAW_TERRAIN"}, new String[]{"ALPHA_CUTOUT=0.1"}, new String[]{"ALPHA_CUTOUT=0.1", "MULTIDRAW_TERRAIN"}, new String[]{"ALPHA_CUTOUT=0.1", "OIT_ALPHA_ONLY"}, new String[]{"ALPHA_CUTOUT=0.1", "OIT_ALPHA_ONLY", "MULTIDRAW_TERRAIN"})) {
-            String path = "assets/minecraft/shaders/core/terrain.vsh";
-            if (pack.getEntry(path) == null) continue;
-            long variantOptions = shaderc_compile_options_clone(options);
-            for (String define : defines) { String[] parts=define.split("="); shaderc_compile_options_add_macro_definition(variantOptions, parts[0], parts.length>1?parts[1]:"1"); }
-            long result = shaderc_compile_into_spv(compiler, read(path), shaderc_vertex_shader, path, "main", variantOptions);
-            if (shaderc_result_get_compilation_status(result) != shaderc_compilation_status_success) fail(path + Arrays.toString(defines) + "\n" + shaderc_result_get_error_message(result));
-            else {terrainVariants++;System.out.println("TERRAIN_VARIANT " + Arrays.toString(defines) + " PASS");}
-            shaderc_result_release(result);shaderc_compile_options_release(variantOptions);
-        }
-        for (var entry : configs) {
-            Set<String> targets = new HashSet<>(entry.getValue().getAsJsonObject("targets").keySet());
-            targets.add("minecraft:main");
-            for (var elem : entry.getValue().getAsJsonArray("passes")) {
-                var pass = elem.getAsJsonObject();
-                String shader = shaderPath(pass.get("fragment_shader").getAsString(), ".fsh");
-                String vertexShader = shaderPath(pass.get("vertex_shader").getAsString(), ".vsh");
-                Set<String> bound = new TreeSet<>();
-                for (var inp : pass.getAsJsonArray("inputs")) {
-                    var input = inp.getAsJsonObject();
-                    bound.add(input.get("sampler_name").getAsString() + "Sampler");
-                    if (input.has("target") && !targets.contains(input.get("target").getAsString())) fail(entry.getKey() + " missing input target " + input.get("target"));
-                }
-                if (!targets.contains(pass.get("output").getAsString())) fail(entry.getKey() + " missing output target");
-                Set<String> required = new TreeSet<>(samplers.getOrDefault(shader, Set.of()));
-                required.addAll(samplers.getOrDefault(vertexShader, Set.of()));
-                if (!bound.containsAll(required)) {
-                    Set<String> missing = new TreeSet<>(required); missing.removeAll(bound);
-                    fail(entry.getKey() + " unbound vertex/fragment samplers " + missing);
-                }
+            if (variants.add(new PipelineVariant(pipeline.getLocation(), shaders, pipeline.getShaderDefines(), key.subpass()))) {
+                compiler.check(pipeline, key.subpass(), source);
+                exercised.addAll(shaders.values());
             }
         }
-        includes.values().forEach(CachedIncludeSource::close);
-        resolver.close(); release.close();
-        shaderc_compile_options_release(options); shaderc_compiler_release(compiler);
-        pack.close(); vanilla.close();
-        System.out.println("SUMMARY shaders=" + shaderPaths.size() + " compiled=" + compiled + " terrain_variants=" + terrainVariants + " effects=" + configs.size() + " failures=" + failures);
-        System.exit(failures == 0 ? 0 : 1);
+        System.out.println("CORE_VULKAN_VARIANTS " + variants.size() + " SHADERS " + exercised.stream().sorted().toList());
+    }
+
+    private static void checkPostChain(String path, Resources source, VulkanCompiler compiler) {
+        var json = JsonParser.parseString(source.read(path));
+        var chain = PostChainConfig.CODEC.parse(JsonOps.INSTANCE, json).getOrThrow();
+        var targets = new HashSet<>(chain.internalTargets().keySet());
+        targets.add(PostChain.MAIN_TARGET_ID);
+        for (int index = 0; index < chain.passes().size(); index++) {
+            var pass = chain.passes().get(index);
+            pass.referencedTargets().forEach(target -> {
+                if (!targets.contains(target)) throw new IllegalArgumentException(path + " missing target " + target);
+            });
+            var bindings = BindGroupLayout.builder();
+            for (var input : pass.inputs()) {
+                bindings.withUniform(input.samplerName() + "Sampler", UniformType.COMBINED_IMAGE_SAMPLER);
+            }
+            if (!pass.inputs().isEmpty()) bindings.withUniform("SamplerInfo", UniformType.UNIFORM_BUFFER);
+            for (String uniform : pass.uniforms().keySet()) {
+                bindings.withUniform(uniform, UniformType.UNIFORM_BUFFER);
+            }
+            String effect = path.substring("assets/".length(), path.length() - ".json".length());
+            var pipeline = RenderPipeline.builder(RenderPipelines.GLOBALS_SNIPPET)
+                    .withLocation(Identifier.fromNamespaceAndPath("chroma", effect + "/" + index))
+                    .withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+                    .withVertexShader(pass.vertexShaderId())
+                    .withFragmentShader(pass.fragmentShaderId())
+                    .withBindGroupLayout(bindings.build())
+                    .withColorTargetState(ColorTargetState.DEFAULT)
+                    .build();
+            compiler.check(pipeline, RenderPassLayouts.COLOR_ONLY.subpass(0), source);
+        }
+        System.out.println("POST_CHAIN_VULKAN " + path + " passes=" + chain.passes().size());
+    }
+
+    public static void main(String[] args) throws IOException {
+        SharedConstants.tryDetectVersion();
+        try (var pack = new ZipFile(args[0]); var vanilla = new ZipFile(args[1]);
+             var source = new Resources(pack, vanilla); var compiler = new VulkanCompiler(Path.of(args[2]))) {
+            var metadata = JsonParser.parseString(source.read("pack.mcmeta")).getAsJsonObject().get("pack");
+            var formats = PackFormat.packCodec(PackType.CLIENT_RESOURCES).codec().parse(JsonOps.INSTANCE, metadata).getOrThrow();
+            if (!formats.isValueInRange(SharedConstants.getCurrentVersion().packVersion(PackType.CLIENT_RESOURCES))) {
+                throw new IllegalArgumentException("Pack is incompatible with the selected client: " + formats);
+            }
+            System.out.println("PACK_FORMAT " + formats);
+            checkCore(source, compiler);
+            var effects = pack.stream().map(entry -> entry.getName())
+                    .filter(path -> path.contains("/post_effect/") && path.endsWith(".json")).sorted().toList();
+            if (effects.isEmpty()) throw new IllegalArgumentException("No pack post effects");
+            for (String path : effects) checkPostChain(path, source, compiler);
+            compiler.report("VANILLA");
+        }
     }
 }

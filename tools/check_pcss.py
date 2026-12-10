@@ -13,6 +13,7 @@ import re
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'assets/chroma/shaders/include/shadow_filter.glsl').read_text()
 CONFIG = (ROOT / 'assets/chroma/shaders/include/shadow_config.glsl').read_text()
+SETTINGS = (ROOT / 'assets/chroma/shaders/include/settings.glsl').read_text(encoding='utf-8')
 RES = 128
 SAMPLES = 16
 MAX_SLOPE = 1.0
@@ -264,8 +265,9 @@ def check_seams():
 def check_quality_layout():
     # Check all 128 lamp tiles, including every seam query, against the producer
     # and consumer addressing. Low quality must never alias the unused atlas.
-    assert '#define CHROMA_SHADOWS_ENABLED 1' in CONFIG
-    assert '#define CHROMA_SHADOW_QUALITY 2' in CONFIG
+    assert '#include <chroma:settings.glsl>' in CONFIG
+    assert '#define CHROMA_SHADOWS_ENABLED 1' in SETTINGS
+    assert '#define CHROMA_SHADOW_QUALITY 2' in SETTINGS
     for quality, size, taps in ((1, 64, 8), (2, 128, 16)):
         assert re.search(rf'#(?:if|elif) CHROMA_SHADOW_QUALITY == {quality}\s+'
                          rf'#define CHROMA_SHADOW_MAP_SIZE {size}\s+'

@@ -1,4 +1,5 @@
 """Check texture transport, alpha coverage, normal orientation and pack conversion."""
+from argparse import ArgumentParser
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -129,7 +130,7 @@ def check_normals():
     assert metadata['animation']['width'] == 4
 
 
-def check_pack():
+def check_pack(client_jar):
     with TemporaryDirectory(prefix='chroma-normals-') as temp:
         root = Path(temp)
         source = root / 'source'
@@ -201,17 +202,19 @@ def check_pack():
         else:
             raise AssertionError('ZIP traversal accepted')
         assert not (root / 'escape').exists()
-        # No installed game is required to protect a vanilla generated item
+        # No installed game is required to protect a vanilla 26.4 generated item
         # overridden by a texture-only pack with an authored normal sidecar.
         item = source / 'assets/minecraft/textures/item'
         item.mkdir(parents=True)
-        (item / 'diamond_sword.png').write_bytes(png(flat))
-        (item / 'diamond_sword_n.png').write_bytes(png(normals))
+        (item / 'icicle.png').write_bytes(png(flat))
+        (item / 'icicle_n.png').write_bytes(png(normals))
         portable = root / 'portable'
         nm.convert_pack(source, portable, client_jar=root / 'missing-client.jar')
-        sword = json.loads((portable / 'assets/minecraft/models/item/diamond_sword.json').read_text())
-        assert sword['textures']['layer0'] == 'chroma:item/chroma_normal_original/minecraft/item/diamond_sword'
-        assert (portable / 'assets/chroma/textures/item/chroma_normal_original/minecraft/item/diamond_sword.png').read_bytes() == png(flat)
+        icicle_path = portable / 'assets/minecraft/models/item/icicle.json'
+        assert icicle_path.is_file(), 'New vanilla icicle item must retain its original alpha silhouette'
+        icicle = json.loads(icicle_path.read_text())
+        assert icicle['textures']['layer0'] == 'chroma:item/chroma_normal_original/minecraft/item/icicle'
+        assert (portable / 'assets/chroma/textures/item/chroma_normal_original/minecraft/item/icicle.png').read_bytes() == png(flat)
         # Updating an opaque source to real translucency removes our stale .mcmeta.
         assert (portable / 'assets/minecraft/textures/block/solid.png.mcmeta').is_file()
         (block / 'solid.png').write_bytes(transparent_bytes)
@@ -220,30 +223,30 @@ def check_pack():
         assert (portable / 'assets/minecraft/textures/block/solid.png').read_bytes() == transparent_bytes
         # Removing the last authored map for an item restores its original image
         # and removes the old generated-item override, clone and encoded metadata.
-        (item / 'diamond_sword_n.png').unlink()
+        (item / 'icicle_n.png').unlink()
         nm.convert_pack(source, portable, client_jar=root / 'missing-client.jar')
-        for name in ('assets/minecraft/models/item/diamond_sword.json',
-                     'assets/minecraft/textures/item/diamond_sword_n.png',
-                     'assets/minecraft/textures/item/diamond_sword.png.mcmeta',
-                     'assets/chroma/textures/item/chroma_normal_original/minecraft/item/diamond_sword.png'):
+        for name in ('assets/minecraft/models/item/icicle.json',
+                     'assets/minecraft/textures/item/icicle_n.png',
+                     'assets/minecraft/textures/item/icicle.png.mcmeta',
+                     'assets/chroma/textures/item/chroma_normal_original/minecraft/item/icicle.png'):
             assert not (portable / name).exists(), name
-        assert (portable / 'assets/minecraft/textures/item/diamond_sword.png').read_bytes() == png(flat)
+        assert (portable / 'assets/minecraft/textures/item/icicle.png').read_bytes() == png(flat)
         (block / 'solid.png').write_bytes(png(flat))
         nm.convert_pack(source, portable, client_jar=root / 'missing-client.jar')
         assert (portable / 'assets/minecraft/textures/block/solid.png.mcmeta').exists()
-    if nm.CLIENT_JAR.exists():
-        with ZipFile(nm.CLIENT_JAR) as archive:
+    if client_jar.is_file():
+        with ZipFile(client_jar) as archive:
             wool = nm.image_rgba(archive.read('assets/minecraft/textures/block/light_blue_wool.png'))
         assert all(nm.decode_pixel(wool, x, y) is None
                    for y in range(wool.shape[0]) for x in range(wool.shape[1]))
 
 
-def check_native_textures():
+def check_native_textures(client_jar):
     """Scan every4x4 window, not just aligned texels, for accidental signatures."""
-    if not nm.CLIENT_JAR.exists():
+    if not client_jar.is_file():
         return 0
     count = 0
-    with ZipFile(nm.CLIENT_JAR) as archive:
+    with ZipFile(client_jar) as archive:
         for name in archive.namelist():
             # Native mobs and screen overlays also pass through shared hooks.
             # Fonts have separate, unmodified text shaders and never decode.
@@ -350,6 +353,12 @@ def check_obsolete_outputs():
 
 
 def main():
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument('--client-jar', type=Path, help='Minecraft client JAR for native texture checks')
+    args = parser.parse_args()
+    if args.client_jar is not None and not args.client_jar.is_file():
+        parser.error(f'Client JAR not found: {args.client_jar}')
+    client_jar = args.client_jar or nm.CLIENT_JAR
     for texture in ('block/stone', 'entity/chest/normal', 'entity/banner/base',
                     'entity/bell/bell_body', 'entity/conduit/base', 'entity/cushion/red_cushion',
                     'entity/decorated_pot/decorated_pot_base', 'entity/shulker/shulker_red',
@@ -362,9 +371,9 @@ def main():
         assert not nm.is_vanilla_material(f'assets/minecraft/textures/{texture}.png')
     check_transport()
     check_normals()
-    check_pack()
+    check_pack(client_jar)
     check_obsolete_outputs()
-    native_count = check_native_textures()
+    native_count = check_native_textures(client_jar)
     print(f'PASS: RGB, signature/mips, coverage, normals, animation, custom pack ownership/reruns; {native_count} native textures without collisions')
 
 

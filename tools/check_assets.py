@@ -33,7 +33,9 @@ def read_marker_png(path):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root',type=Path,default=ROOT)
-    parser.add_argument('--client-jar',type=Path,default=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    installed_client=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar'
+    default_client=installed_client if installed_client.is_file() else ROOT/'audit/minecraft-26.4-client.jar'
+    parser.add_argument('--client-jar',type=Path,default=default_client)
     parser.add_argument('--sodium-jar',type=Path,help='Installed Sodium JAR supplying adapter includes')
     parser.add_argument('--source',type=Path)
     parser.add_argument('--source-manifest',type=Path)
@@ -134,7 +136,16 @@ def main():
                         if source_name+suffix not in vanilla:continue
                         clones.add(clone_name+suffix)
                         clone_path=root/(clone_name+suffix)
-                        if not clone_path.is_file() or clone_path.read_bytes()!=jar.read(source_name+suffix):
+                        if not clone_path.is_file():
+                            errors.append(f'Missing original item texture: {clone_name+suffix}')
+                            continue
+                        actual=clone_path.read_bytes()
+                        original_bytes=jar.read(source_name+suffix)
+                        # Git may check out JSON metadata with CRLF on Windows.
+                        if suffix=='.mcmeta':
+                            actual=actual.replace(b'\r\n',b'\n')
+                            original_bytes=original_bytes.replace(b'\r\n',b'\n')
+                        if actual!=original_bytes:
                             errors.append(f'Original item texture was not preserved: {clone_name+suffix}')
                 if changed!=expected:errors.append(f'Protected item model changes geometry: {name}')
             clone_root=root/'assets/chroma/textures/item/chroma_normal_original'
@@ -169,7 +180,7 @@ def main():
                 history = shadow_build and target in ('voxel_history','voxel_meta_history','shadow_map_history','shadow_meta_history') and targets[target].get('persistent')
                 if target not in available and not history:errors.append(f'Target read before this frame writes it: {target}')
             elif 'location' in inp:
-                # Exact 26.3 PostChain expands these to textures/effect/<id>.png.
+                # Minecraft PostChain expands these to textures/effect/<id>.png.
                 ns,name=inp['location'].split(':',1)
                 rel=f'assets/{ns}/textures/effect/{name}.png';references+=1
                 if not (root/rel).is_file() and rel not in vanilla:errors.append(f'Missing resource: {rel}')

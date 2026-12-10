@@ -1,12 +1,14 @@
 # Chroma — инструкция для игрока
 
-Цветной свет и мировые тени для **Minecraft Java 26.3**. Мод не требуется. [English](README.en.md).
+Цветной свет и мировые тени для **Minecraft Java 26.4 с Vulkan**. Мод не требуется. [English](README.en.md).
 
 ## Установка
 
-1. Скачайте `Chroma-26.3.zip`: [стабильную версию](https://github.com/JagerMeistars/Chroma/releases/latest) или [экспериментальную с картами нормалей](https://github.com/JagerMeistars/Chroma/releases/tag/26.3-experimental).
+1. Возьмите `Chroma-26.4.zip` из результатов сборки или подходящего релиза.
 2. Поместите ZIP в `minecraft/resourcepacks` и включите **только один Chroma** с наивысшим приоритетом в **Настройки → Наборы ресурсов**. Каждый игрок, которому нужен эффект, должен включить пак у себя.
-3. Включите **Improved Transparency**. После замены пака нажмите **F3+T**.
+3. В разделе **Graphics API** выберите **Prefer Vulkan** и включите **Improved Transparency**. После замены пака нажмите **F3+T**.
+
+В пак входит адаптер рендера блоков для Sodium 0.9.4 на Minecraft 26.4.
 
 ## Создание первой лампы
 
@@ -66,7 +68,7 @@
 
 ## Общие настройки
 
-В **экспериментальной версии** все настройки находятся в **`assets/chroma/shaders/include/settings.glsl`**.
+Все настройки находятся в **`assets/chroma/shaders/include/settings.glsl`**.
 
 Распакуйте пак в папку внутри `resourcepacks`; `pack.mcmeta` и `assets` должны лежать прямо в ней. Включите эту папку **вместо ZIP**. Откройте `settings.glsl` в текстовом редакторе, измените значение после имени настройки, сохраните файл и нажмите **F3+T**.
 
@@ -88,7 +90,7 @@
 
 Для повышения FPS попробуйте `CHROMA_SHADOW_QUALITY 1` или выключите тени через `CHROMA_SHADOWS_ENABLED 0`.
 
-## Карты нормалей (экспериментальная версия)
+## Карты нормалей
 
 Карты нормалей придают текстурам рельеф под **светом ламп Chroma**. Они включены для непрозрачных ванильных текстур блоков и текстур с вырезами; полупрозрачные текстуры и загружаемые скины голов игроков сохраняют обычный вид. Рельеф не меняет форму блоков.
 
@@ -108,7 +110,7 @@ python tools/normal_maps.py --source MyPack --output MyPack-Chroma
 
 ## Необязательный фонарик
 
-Скопируйте папку [`datapacks/chroma_flashlight`](https://github.com/JagerMeistars/Chroma/tree/main/datapacks/chroma_flashlight) из репозитория в `datapacks` своего мира и выполните от имени игрока:
+Положите `Chroma-Flashlight-Test-26.4.zip` в папку `datapacks` своего мира и выполните от имени игрока:
 
 ```mcfunction
 /reload

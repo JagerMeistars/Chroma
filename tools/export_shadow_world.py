@@ -1,4 +1,4 @@
-"""Bake static, camera-independent shadow geometry from a saved Minecraft 26.3 world.
+"""Bake static, camera-independent shadow geometry from a saved Minecraft 26.4 world.
 
 Examples:
   python tools/export_shadow_world.py --world PATH --output PATH
@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 import gzip
+import hashlib
 import io
 import json
 import math
@@ -29,6 +30,8 @@ import zlib
 import nbtlib
 import numpy as np
 from PIL import Image
+
+from check_native import AUDIT, PRISM, VERSION, argvalue, library_paths
 
 CPB = 4
 AIR = {"minecraft:air", "minecraft:cave_air", "minecraft:void_air"}
@@ -102,7 +105,7 @@ public class ExportChromaShapes {
 
 
 def state_key(entry):
-    """26.3 accepts a string, {id,properties}, or the compact {'':id} form."""
+    """Accept a string, named palette entry, or the compact {'':id} form."""
     if isinstance(entry, str):
         return str(entry), ()
     name = entry.get("id", entry.get("Name", entry.get("")))
@@ -213,27 +216,37 @@ def read_sections(world, dimension, bounds):
     return states, sections, {"regionFiles": len(files), "chunksRead": chunks, "nonAirSections": len(sections)}
 
 
-def game_shapes(states, prism):
-    jar = prism / "libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar"
-    meta = json.loads((prism / "meta/net.minecraft/26.3.json").read_text(encoding="utf-8"))
-    libraries = [jar]
-    for lib in meta["libraries"]:
-        group, artifact, version, *classifier = lib["name"].split(":")
-        filename = artifact + "-" + version + ("-" + classifier[0] if classifier else "") + ".jar"
-        path = prism / "libraries" / group.replace(".", "/") / artifact / version / filename
-        if path.exists():
-            libraries.append(path)
-    java = prism / "java/java-runtime-epsilon/bin"
+def game_shapes(states, args):
+    metadata = args.client_metadata.resolve()
+    meta = json.loads(metadata.read_text(encoding="utf-8"))
+    installed = args.prism / f"libraries/com/mojang/minecraft/{VERSION}/minecraft-{VERSION}-client.jar"
+    cached = metadata.parent / f"minecraft-{VERSION}-client.jar"
+    jar = (args.client_jar or (installed if installed.is_file() else cached)).resolve()
+    with jar.open("rb") as stream:
+        checksum = hashlib.file_digest(stream, "sha1").hexdigest()
+    if meta.get("id") != VERSION or checksum != meta["downloads"]["client"]["sha1"]:
+        raise ValueError(f"Client checksum does not match the Mojang {VERSION} metadata: {jar}")
+
+    libraries = [jar, *library_paths(args.prism, meta, metadata.parent)]
+    java = (args.prism / "java" / meta["javaVersion"]["component"] / "bin").resolve()
     with tempfile.TemporaryDirectory(prefix="chroma-shapes-") as directory:
         temp = Path(directory)
         source = temp / "ExportChromaShapes.java"
         source.write_text(SHAPE_JAVA, encoding="utf-8")
-        (temp / "states.json").write_text(json.dumps([{"name": n, "properties": dict(p)} for n, p in states]), encoding="utf-8")
+        (temp / "states.json").write_text(
+            json.dumps([{"name": n, "properties": dict(p)} for n, p in states]), encoding="utf-8")
         cp = os.pathsep.join(map(str, [temp, *libraries]))
-        for command in ([str(java / "javac.exe"), "-encoding", "UTF-8", "-cp", cp, str(source)], [str(java / "java.exe"), "-Xmx1G", "-cp", cp, "ExportChromaShapes", str(temp / "states.json"), str(temp / "shapes.json")]):
-            run = subprocess.run(command, cwd=temp, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        compile_args = ["-encoding", "UTF-8", "-cp", cp, source]
+        runtime_args = ["--enable-native-access=ALL-UNNAMED", "-Xmx1G", "-cp", cp,
+                        "ExportChromaShapes", temp / "states.json", temp / "shapes.json"]
+        for name, values in (("javac", compile_args), ("java", runtime_args)):
+            argfile = temp / f"{name}.args"
+            argfile.write_text("\n".join(map(argvalue, values)) + "\n", encoding="utf-8")
+            run = subprocess.run([str(java / f"{name}.exe"), "@" + str(argfile)], cwd=temp,
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace")
             if run.returncode:
-                raise RuntimeError("Installed Minecraft shape extraction failed:\n" + run.stdout[-4000:] + run.stderr[-4000:])
+                raise RuntimeError("Installed Minecraft shape extraction failed:\n" +
+                                   run.stdout[-4000:] + run.stderr[-4000:])
         return json.loads((temp / "shapes.json").read_text(encoding="utf-8"))
 
 
@@ -301,7 +314,7 @@ def export(args):
         report.update(sourceFixture=str(args.fixture.resolve()), boxes=len(boxes))
     else:
         states, sections, stats = read_sections(args.world, args.dimension, bounds)
-        shapes = game_shapes(states, args.prism)
+        shapes = game_shapes(states, args)
         masks = []
         for state, shape in zip(states, shapes):
             mask = np.zeros((CPB, CPB, CPB), dtype=np.uint8)
@@ -353,7 +366,7 @@ def export(args):
                     if stencil.any():
                         volume[lo[1]:hi[1], lo[2]:hi[2], lo[0]:hi[0]] |= stencil
                         counts[state_label(states[state_id])] += 1
-        report.update(stats, sourceWorld=str(args.world.resolve()), minecraftVersion="26.3", shapeSource="Installed vanilla occlusion shapes, with opaque modeled-block collision fallback", occluderStates=dict(counts))
+        report.update(stats, sourceWorld=str(args.world.resolve()), minecraftVersion=VERSION, shapeSource="Installed vanilla occlusion shapes, with opaque modeled-block collision fallback", occluderStates=dict(counts))
     report.update(origin=origin.tolist(), dims=dims.tolist(), bounds={"min":np.asarray(bounds[0]).tolist(), "max":np.asarray(bounds[1]).tolist()}, occupiedCells=int(np.count_nonzero(volume)), textures={"base":"volume.png", "lod1":"volume_lod1.png", "lod2":"volume_lod2.png"}, limitations=["Saved static block geometry only; re-export after block changes.", "No entities, resource-pack model overrides, alpha-tested texture holes, or colored transmission.", "Glass, transparent blocks, fluids, leaves and noncolliding detailed models do not cast baked shadows.", "Collision fallback treats the body as opaque and clips it to its owning block; open gates retain only their occlusion posts.", "Conservative quarter-block occupancy can thicken details smaller than 0.25 blocks."])
     args.output.mkdir(parents=True, exist_ok=True)
     for filename in report["textures"].values():
@@ -363,7 +376,7 @@ def export(args):
     print(json.dumps({"output":str(args.output.resolve()), "origin":report["origin"], "dims":report["dims"], "occupiedCells":report["occupiedCells"], "unsupported":report["unsupported"]}, ensure_ascii=False))
 
 
-def check(prism):
+def check(args):
     assert state_key("minecraft:stone") == state_key({"": "minecraft:stone"}) == state_key({"Name": "minecraft:stone"})
     assert state_key({"id":"minecraft:oak_slab", "properties":{"type":"top"}})[1] == (("type", "top"),)
     palette_size, bits = 19, 5
@@ -390,7 +403,10 @@ def check(prism):
         raise AssertionError("Oversized export must fail before allocating")
     doors = [state_key({"id":"minecraft:oak_door", "properties":{"open":value, "facing":"north", "hinge":"left"}}) for value in ("false", "true")]
     gates = [state_key({"id":"minecraft:oak_fence_gate", "properties":{"open":value}}) for value in ("false", "true")]
-    shapes = game_shapes(doors + gates + [state_key(name) for name in ("minecraft:glass", "minecraft:glass_pane", "minecraft:oak_leaves", "minecraft:water", "minecraft:short_grass")], prism)
+    transparent = [state_key(name) for name in (
+        "minecraft:glass", "minecraft:glass_pane", "minecraft:oak_leaves", "minecraft:water", "minecraft:short_grass")]
+    *shapes, snow_bricks = game_shapes(doors + gates + transparent + [state_key("minecraft:snow_bricks")], args)
+    assert snow_bricks["canOcclude"] and snow_bricks["boxes"] == [[0, 0, 0, 1, 1, 1]], snow_bricks
     door_masks = []
     for shape in shapes[:2]:
         assert "unsupported" not in shape and shape["boxes"], shape
@@ -402,7 +418,7 @@ def check(prism):
     assert not np.array_equal(*door_masks), "Opening a door must rotate its opaque quarter-cell sheet"
     assert shapes[2]["boxes"] != shapes[3]["boxes"] and shapes[3]["boxes"], "Open gates retain posts while removing their closed collision body"
     assert all(not shape["boxes"] and "unsupported" not in shape for shape in shapes[4:]), shapes[4:]
-    print("PASS: palette storage, negative bounds, RGBA packing, OR mips, slab rasterization, size guard, native closed/open doors and gates, transparent exclusions")
+    print("PASS: palette storage, negative bounds, RGBA packing, OR mips, slab rasterization, size guard, native closed/open doors and gates, transparent exclusions, 26.4 snow bricks")
 
 
 def main():
@@ -414,11 +430,14 @@ def main():
     parser.add_argument("--dimension", default="minecraft:overworld")
     parser.add_argument("--min", dest="minimum", type=float, nargs=3, metavar=("X", "Y", "Z"))
     parser.add_argument("--max", dest="maximum", type=float, nargs=3, metavar=("X", "Y", "Z"))
-    parser.add_argument("--prism", type=Path, default=Path(os.environ.get("APPDATA", ".")) / "PrismLauncher")
+    parser.add_argument("--prism", type=Path, default=PRISM)
+    parser.add_argument("--client-jar", type=Path, help=f"Verified Minecraft {VERSION} client JAR")
+    parser.add_argument("--client-metadata", type=Path, default=AUDIT / f"minecraft-{VERSION}.json",
+                        help=f"Mojang {VERSION} version JSON with client checksum and library list")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.check:
-        check(args.prism)
+        check(args)
         return
     if (args.world is None and args.fixture is None) or args.output is None:
         parser.error("Provide --world or --fixture and --output")

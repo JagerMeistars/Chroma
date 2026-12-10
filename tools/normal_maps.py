@@ -18,7 +18,7 @@ from PIL import Image
 FORMAT = 'chroma-normal-alpha-4x4-v1'
 DEFAULT_STRENGTH = 2.0
 CLIENT_JAR = Path(os.environ.get('APPDATA', '.')) / (
-    'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
 BLOCK_ENTITY_TEXTURE_DIRS = ('banner', 'bell', 'chest', 'conduit', 'cushion',
                             'decorated_pot', 'enchantment', 'shulker')
 SKULL_TEXTURES = ('entity/skeleton/skeleton.png', 'entity/skeleton/wither_skeleton.png',
@@ -27,7 +27,7 @@ SKULL_TEXTURES = ('entity/skeleton/skeleton.png', 'entity/skeleton/wither_skelet
 
 
 def is_vanilla_material(name):
-    """26.3 block surfaces, including the separate block-entity texture atlases."""
+    """Vanilla block surfaces, including the separate block-entity texture atlases."""
     prefix = 'assets/minecraft/textures/'
     if not name.startswith(prefix) or not name.endswith('.png'):
         return False
@@ -245,7 +245,7 @@ def protect_generated_items(names, read, materials, output, owned, *, vanilla=Fa
                 models[model_id] = json.loads(reader(name))
 
     # The downloaded converter must work without our PrismLauncher installation.
-    # Source-pack definitions below take precedence over this bundled26.3 set.
+    # Source-pack definitions below take precedence over this bundled 26.4 set.
     if not vanilla:
         registry = Path(__file__).with_name('normal_item_models.json')
         models.update(json.loads(registry.read_text(encoding='utf-8')))

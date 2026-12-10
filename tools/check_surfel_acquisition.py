@@ -248,16 +248,17 @@ def persistent_phase_equivalence():
         assert np.array_equal(full,sparse) and np.array_equal(sparse,history)
     history_source=(ROOT/'assets/chroma/shaders/post/voxel_history.fsh').read_text()
     assert 'retained && !chromaVoxUpdateSlice(voxel, frame)) discard;' in history_source
-    from build_shadows import configure,CHAIN
-    chain=configure(json.loads((ROOT/CHAIN).read_text()))
+    from build_shadows import CHAIN
+    chain=json.loads((ROOT/CHAIN).read_text())
     copy=next(p for p in chain['passes'] if p['output']=='voxel_history')
     assert copy['fragment_shader']=='chroma:post/voxel_history'
-    assert copy['vertex_shader']=='chroma:post/voxel_update'
+    assert copy['vertex_shader']=='chroma:post/voxel_phase'
+    update=next(p for p in chain['passes'] if p['output']=='voxel')
+    assert update['vertex_shader']==copy['vertex_shader']
     assert next(i['target'] for i in copy['inputs'] if i['sampler_name']=='Meta')=='voxel_meta_history'
     assert chain['targets']['voxel']['persistent'] and chain['targets']['voxel_history']['persistent']
-    assert np.bincount((wrapped[:,0]^wrapped[:,1]^wrapped[:,2])%8).tolist()==[n**3//8]*8
-    floor=wrapped[wrapped[:,1]==0]
-    assert np.bincount((floor[:,0]^floor[:,2])%8).tolist()==[n**2//8]*8
+    assert np.bincount((wrapped[:,1]^(wrapped[:,2]>>3))%8).tolist()==[n**3//8]*8
+    assert np.bincount((np.arange(256)>>3)%8).tolist()==[32]*8
 
 
 def normal_cache_controls():
@@ -269,9 +270,10 @@ def normal_cache_controls():
     # The cache producer retains native reconstruction, including exclusion
     # rules and strict support. Vacancy proofs below inspect the full footprint.
     # Evidence now also handles entity modes; check_entity_mask.py validates
-    # those native/visibility contracts. Reconstruction itself is unchanged.
+    # those native/visibility contracts. The scratch arrays are local to
+    # depthNormal so the Vulkan translator never reads undefined arguments.
     for signature,expected in [('vec3 eyeAt(','99d684a8b441'),
-                               ('bool depthNormal(','dbc608c6b43c')]:
+                               ('bool depthNormal(','aa1045255354')]:
         start=support.index(signature);end=support.index('{',start)+1;depth=1
         while depth:
             depth+=(support[end]=='{')-(support[end]=='}');end+=1

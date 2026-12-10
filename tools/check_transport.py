@@ -20,7 +20,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--client-jar', type=Path, default=Path(os.environ['APPDATA']) /
-                        'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+                        'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
     parser.add_argument('--report', type=Path)
     args = parser.parse_args()
     checked = []

@@ -26,22 +26,26 @@ def byte(alpha):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prism', type=Path, default=Path(os.environ['APPDATA'])/'PrismLauncher')
+    parser.add_argument('--client-jar', type=Path)
     args = parser.parse_args()
-    jar_path = args.prism/'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar'
+    jar_path = args.client_jar or args.prism/'libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar'
     javap = args.prism/'java/java-runtime-epsilon/bin/javap.exe'
     def native(name):
         return subprocess.check_output([str(javap), '-c', '-p', '-classpath', str(jar_path), name], text=True)
 
-    pipelines = native('net.minecraft.client.renderer.RenderPipelines')
-    for name, field in (('entity_solid', 'ENTITY_SOLID'), ('entity_cutout', 'ENTITY_CUTOUT'),
-                        ('entity_cutout_cull', 'ENTITY_CUTOUT_CULL')):
-        block = pipelines.split('String pipeline/'+name+'\n', 1)[1].split('Field '+field+':', 1)[0]
+    pipelines = native('net.minecraft.client.renderer.pipeline.RenderPipelines')
+    variants = native('net.minecraft.client.renderer.pipeline.variant.EntityRenderPipelineVariant')
+    passes = native('net.minecraft.client.renderer.RenderPassLayouts')
+    for name, field in (('solid', 'SOLID'), ('cutout', 'CUTOUT'), ('cutout_cull', 'CUTOUT_CULL')):
+        block = variants.split('String '+name+'\n', 1)[1].split('Field '+field+':', 1)[0]
         assert 'ColorTargetState.DEFAULT' in block and 'BlendFunction.' not in block
-    classic = pipelines.split('String pipeline/entity_translucent\n', 1)[1].split('Field ENTITY_TRANSLUCENT:', 1)[0]
+    classic = variants.split('String translucent\n', 1)[1].split('Field TRANSLUCENT:', 1)[0]
     assert 'BlendFunction.TRANSLUCENT' in classic
-    assert 'String PER_FACE_LIGHTING' in classic and 'String ALPHA_CUTOUT' in classic
+    assert 'String PER_FACE_LIGHTING' in pipelines and 'String ALPHA_CUTOUT' in pipelines
     defaults = native('com.mojang.renderpearl.api.pipeline.ColorTargetState').split('static {};', 1)[1]
-    assert 'Optional.empty' in defaults and 'RGBA8_UNORM' in defaults and 'bipush        15' in defaults
+    assert 'Optional.empty' in defaults and 'bipush        15' in defaults
+    color_depth = passes.split('Field DEPTH_ONLY:', 1)[1].split('Field COLOR_DEPTH:', 1)[0]
+    assert 'RGBA8_UNORM' in color_depth and 'D32_FLOAT' in color_depth
 
     with ZipFile(jar_path) as jar:
         vanilla = jar.read('assets/minecraft/shaders/core/entity.fsh').decode().replace('\r\n', '\n')
@@ -50,8 +54,8 @@ def main():
         plain = extract_core.transform(vanilla, 'fsh')
         # Only alpha ownership differs: entity tags override material normals.
         entity_material = ('\n    #if CHROMA_STATIC_WORLD || CHROMA_ENTITY_SHADOWS == 1 || !CHROMA_TRANSPARENT_DEPTH_MASK\n'
-                           + extract_core.MATERIAL_BRANCH + '    #endif\n')
-        assert shader.replace(entity_material, extract_core.MATERIAL_BRANCH).replace(
+                           + extract_core.ENTITY_ITEM_MATERIAL_BRANCH + '    #endif\n')
+        assert shader.replace(entity_material, extract_core.ENTITY_ITEM_MATERIAL_BRANCH).replace(
             extract_core.ENTITY_CASTER_BRANCH, '').replace('#include <chroma:shadow_config.glsl>\n', '') == plain
         assert 'shadow_config.glsl' not in plain and 'CHROMA_ENTITY_SHADOWS' not in plain
         item = jar.read('assets/minecraft/shaders/core/item.fsh').decode().replace('\r\n', '\n')
@@ -59,7 +63,7 @@ def main():
         oit = jar.read('assets/minecraft/shaders/include/oit.glsl').decode()
         assert '#ifdef OIT' in oit
     assert ACTIVE+' && !defined(OIT)' in extract_core.ENTITY_CASTER_BRANCH
-    assert 'fragColor.a >=' not in extract_core.ENTITY_CASTER_BRANCH
+    assert 'if (fragColor.a >= 254.5 / 255.0)' in extract_core.ENTITY_CASTER_BRANCH
     assert 'fragColor.a = 1.0 / 255.0' in extract_core.ENTITY_CASTER_BRANCH
     assert extract_core.FRAGMENT_BRANCH in shader
     assert shader.index(extract_core.FRAGMENT_BRANCH) < shader.index('ChromaMaterial chromaMaterial = chromaSampleMaterial(')
@@ -98,10 +102,12 @@ def main():
                                 # Discarded/occluded geometry cannot change the wall.
                                 continue
                             native_pixel = (*rgb, alpha)
-                            marked = (*rgb, 1/255 if active else alpha)
+                            marked_as_noncaster = active and alpha >= 254.5 / 255
+                            marked = (*rgb, 1/255 if marked_as_noncaster else alpha)
                             assert marked[:3] == native_pixel[:3]
-                            if not active: assert marked == native_pixel
-                            assert (byte(marked[3]) == 1) == active
+                            if not marked_as_noncaster:
+                                assert marked == native_pixel
+                            assert (byte(marked[3]) == 1) == marked_as_noncaster
                             assert marked[3] > .5/255, 'Entity receivers must survive the particle alpha0 guard'
                             checked += 1
     assert byte(0.) == 0 and byte(1/255) == 1 and byte(2/255) == 2

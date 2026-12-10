@@ -24,7 +24,7 @@ def pack_files():
 def main():
     # Release exactly the checked source pack, including its post-effect chain.
     # Legacy scene generators are opt-in tools, not part of normal packaging.
-    out = ROOT / 'dist' / 'Chroma-26.3.zip'
+    out = ROOT / 'dist' / 'Chroma-26.4.zip'
     out.parent.mkdir(exist_ok=True)
     files = pack_files()
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:

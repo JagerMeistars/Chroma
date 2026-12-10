@@ -12,7 +12,7 @@ void main() {
         discard;
     }
 
-    // Minecraft 26.3 integrates the separate hand/3D-HUD depth after all world
+    // Minecraft integrates the separate hand/3D-HUD depth after all world
     // geometry and before end_of_frame. Mark only its actual covered pixels;
     // Chroma preserves their vanilla color and never learns them as world voxels.
     // GUI rendering clears depth afterwards. Empty HUD pixels keep world depth.

@@ -1,4 +1,4 @@
-# Chroma 26.3 — command reference / справочник команд
+# Chroma 26.4 — command reference / справочник команд
 # This file is NOT an installed datapack. Copy only the section you need.
 # Это НЕ установленный датапак. Копируйте только нужный раздел.
 # Use command blocks or functions for long summon commands; add / for chat.

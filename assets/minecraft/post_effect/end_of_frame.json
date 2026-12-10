@@ -98,7 +98,7 @@
   },
   "passes": [
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_catalog",
       "inputs": [
         {
@@ -109,7 +109,7 @@
       "output": "catalog"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_counts",
       "inputs": [
         {
@@ -120,7 +120,7 @@
       "output": "counts"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_indices",
       "inputs": [
         {
@@ -135,7 +135,7 @@
       "output": "indices"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_colors",
       "inputs": [
         {
@@ -150,7 +150,7 @@
       "output": "colorcache"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_decode",
       "inputs": [
         {
@@ -529,7 +529,7 @@
       "output": "shadow_meta_history"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/copy",
       "inputs": [
         {

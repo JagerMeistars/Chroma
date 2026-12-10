@@ -1,4 +1,4 @@
-"""Check particle metadata against installed 26.3 pipelines, without a GPU/game.
+"""Check particle metadata against installed 26.4 pipelines, without a GPU/game.
 
 This checks native blend/depth contracts and independent visibility/compositing
 cases. Native shader compilation and live particles remain separate checks.
@@ -22,21 +22,29 @@ def compact(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prism', type=Path, default=Path(os.environ['APPDATA'])/'PrismLauncher')
+    parser.add_argument('--client-jar', type=Path)
     args = parser.parse_args()
-    jar_path = args.prism/'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar'
+    jar_path = args.client_jar or args.prism/'libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar'
     javap = args.prism/'java/java-runtime-epsilon/bin/javap.exe'
     def bytecode(name):
         return subprocess.check_output([str(javap), '-p', '-c', '-classpath', str(jar_path), name], text=True)
-    pipelines = bytecode('net.minecraft.client.renderer.RenderPipelines')
+    pipelines = bytecode('net.minecraft.client.renderer.pipeline.RenderPipelines')
     blend = bytecode('com.mojang.renderpearl.api.pipeline.BlendFunction')
     color_target = bytecode('com.mojang.renderpearl.api.pipeline.ColorTargetState')
     depth_state = bytecode('com.mojang.renderpearl.api.pipeline.DepthStencilState')
-    opaque = pipelines.split('String pipeline/opaque_particle', 1)[1].split('Field OPAQUE_PARTICLE:', 1)[0]
-    classic = pipelines.split('String pipeline/translucent_particle', 1)[1].split('Field TRANSLUCENT_PARTICLE:', 1)[0]
-    assert 'ColorTargetState.DEFAULT' in opaque and 'withShaderDefine' not in opaque
-    assert 'BlendFunction.TRANSLUCENT' in classic and 'withShaderDefine' not in classic
+    variants = bytecode('net.minecraft.client.renderer.pipeline.variant.ParticleRenderPipelineVariant')
+    passes = bytecode('net.minecraft.client.renderer.RenderPassLayouts')
+    opaque = variants.split('String opaque\n', 1)[1].split('Field OPAQUE:', 1)[0]
+    classic = variants.split('String translucent\n', 1)[1].split('Field TRANSLUCENT:', 1)[0]
+    assert 'ColorTargetState.DEFAULT' in opaque and 'DepthStencilState.DEFAULT' in opaque
+    assert 'BlendFunction.TRANSLUCENT' in classic and 'DepthStencilState.DEFAULT' in classic
+    non_oit = pipelines.split('lambda$particle$1(', 1)[1].split('\n\n', 1)[0]
+    assert 'nonOitColorTargetState' in non_oit and 'nonOitDepthStencilState' in non_oit
+    assert 'withShaderDefine' not in non_oit
     defaults = color_target.split('static {};', 1)[1]
-    assert 'Optional.empty' in defaults and 'RGBA8_UNORM' in defaults and 'bipush        15' in defaults
+    assert 'Optional.empty' in defaults and 'bipush        15' in defaults
+    color_depth = passes.split('Field DEPTH_ONLY:', 1)[1].split('Field COLOR_DEPTH:', 1)[0]
+    assert 'RGBA8_UNORM' in color_depth and 'D32_FLOAT' in color_depth
     defaults = depth_state.split('static {};', 1)[1]
     assert 'GREATER_THAN_OR_EQUAL' in defaults and 'iconst_1' in defaults
     premul = blend.split('Field TRANSLUCENT:', 1)[1].split('Field TRANSLUCENT_PREMULTIPLIED_ALPHA:', 1)[0]
@@ -65,6 +73,7 @@ def main():
         cull = compact(jar.read('assets/minecraft/shaders/core/oit_depth_bounds_cull.fsh').decode())
         composite = compact(jar.read('assets/minecraft/shaders/core/oit_composite.fsh').decode())
         assert 'vec4(-fragmentLinearDepth,fragmentLinearDepth,fragmentDeviceDepth,opaqueFragmentDeviceDepth)' in bounds
+        assert 'subpassLoad(DepthBoundsSampler)' in sample
         assert 'depthBoundsSample.b' not in sample and 'depthBoundsSample.a' not in sample
         assert 'closestBoundDeviceDepth,opaqueOitDeviceDepth)' in cull
         assert 'gl_FragDepth=opaqueOitDeviceDepth;' in cull
@@ -99,7 +108,7 @@ def main():
                 assert native_pixel[:3] == masked_pixel[:3]
                 assert masked_pixel[3] < .5/255 and particle_depth > 1e-6
                 # OIT MAX bounds changes only the final device-depth channel;
-                # wavelet range and fully opaque depth are untouched.
+                # linear depth range and fully opaque depth are untouched.
                 linear = .05/particle_depth
                 bounds = (-linear, linear, particle_depth, particle_depth if alpha>.99 else 0.0)
                 tagged = (*bounds[:2], 1.0, bounds[3])

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     source = ROOT / 'datapacks/chroma_flashlight'
-    out = ROOT / 'dist/Chroma-Flashlight-Test-26.3.zip'
+    out = ROOT / 'dist/Chroma-Flashlight-Test-26.4.zip'
     out.parent.mkdir(exist_ok=True)
     with zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         archive.write(source / 'pack.mcmeta', 'pack.mcmeta')

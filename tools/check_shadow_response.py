@@ -40,7 +40,11 @@ def output(albedo, lamps, bounded=True):
 
 def main():
     shader = (ROOT/'assets/chroma/shaders/post/shade.fsh').read_text()
-    source = re.sub(r'\s+','',re.sub(r'//[^\n]*','',shader))
+    settings = (ROOT/'assets/chroma/shaders/include/settings.glsl').read_text(encoding='utf-8')
+    lighting = (ROOT/'assets/chroma/shaders/include/lighting.glsl').read_text()
+    assert '#include <chroma:lighting.glsl>' in shader
+    assert '#include <chroma:settings.glsl>' in lighting
+    source = re.sub(r'\s+','',re.sub(r'//[^\n]*','',settings + '\n' + shader))
     for expression in (
         '#defineLOOK_FULL_LUM3.0',
         '#defineLOOK_CORE4.0',

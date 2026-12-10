@@ -14,11 +14,14 @@ from functools import lru_cache
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'assets/chroma/shaders/include/shadows.glsl').read_text()
 CONFIG = (ROOT / 'assets/chroma/shaders/include/shadow_config.glsl').read_text()
+SETTINGS = (ROOT / 'assets/chroma/shaders/include/settings.glsl').read_text(encoding='utf-8')
 FILTER = (ROOT / 'assets/chroma/shaders/include/shadow_filter_static.glsl').read_text()
 
 
 def setting(name):
-    return float(re.search(rf'^#define {name}\s+([0-9.]+)', CONFIG, re.M)[1])
+    match = re.search(rf'^#define {name}\s+([0-9.]+)', SETTINGS + '\n' + CONFIG, re.M)
+    assert match, f'Missing shadow setting {name}'
+    return float(match[1])
 
 
 def f32(x):
@@ -35,7 +38,7 @@ def cross(a, b):
 
 
 def pixel_receiver(receiver, normal, camera, enabled=True):
-    if not enabled or '#define CHROMA_SHADOW_PIXELATE 1' not in CONFIG:
+    if not enabled or setting('CHROMA_SHADOW_PIXELATE') != 1:
         return receiver
     subdivisions = setting('CHROMA_SHADOW_PIXELS_PER_BLOCK')
     block = tuple(math.floor(x) for x in camera)
@@ -542,8 +545,12 @@ def check_room_occlusion(radius):
     """
     shade = (ROOT / 'assets/chroma/shaders/post/shade.fsh').read_text()
     source = re.sub(r'\s+','',re.sub(r'//[^\n]*','',shade))
-    assert 'floatdiff=max(dot(normal,L),0.0);' in source
-    assert 'DIFFUSE_WRAP' not in source and 'glowWeight' not in source and 'outc+=vol' not in source
+    assert 'floatdiff=max(dot(lightingNormal,L),0.0);' in source
+    assert 'if(dot(normal,L)<=0.0)diff=0.0;' in source
+    assert 'DIFFUSE_WRAP' not in source and 'outc+=vol' not in source
+    assert 'glowRadiance+=lCol*(lInt*glowWeight);' in source
+    assert source.index('if(dot(normal,L)<=0.0)diff=0.0;') < source.index(
+        'surfaceWeight=LIGHT_STRENGTH*diff*fall;')
     assert 'surfaceWeight*=visibility;' in source
     assert 'radiance+=lCol*(lInt*surfaceWeight);' in source
     # Exact independent cosine law: back-facing opaque surfaces receive no

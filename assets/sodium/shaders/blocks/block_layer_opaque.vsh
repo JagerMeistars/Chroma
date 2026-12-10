@@ -7,11 +7,12 @@
 
 layout(location = 0) out vec4 v_Color;
 layout(location = 1) out vec2 v_TexCoord;
-
-#ifdef USE_FOG
 layout(location = 2) out vec2 v_FragDistance;
-layout(location = 3) out float fadeFactor;
-#endif
+layout(location = 3) out float v_fadeFactor;
+
+// Chroma material data uses free locations, leaving 4/5 available to fog extensions.
+layout(location = 6) out vec3 chromaMaterialEye;
+layout(location = 7) flat out ivec2 chromaMaterialPhase;
 
 uniform isamplerBuffer u_SectionTimeInfo;
 
@@ -40,30 +41,22 @@ vec3 _get_draw_translation(uint pos) {
     return _get_relative_chunk_coord(pos) * vec3(16.0);
 }
 
-// Chroma adapter for Sodium 0.9.2, Minecraft 26.3.
-// Locations 4/5 are reserved by Sodium Extra 0.9.4 fog injection.
-layout(location = 6) out vec3 chromaMaterialEye;
-layout(location = 7) flat out ivec2 chromaMaterialPhase;
 void main() {
     _vert_init();
 
     // Transform the chunk-local vertex position into world model space
     vec3 translation = u_RegionOffset + _get_draw_translation(_draw_id);
-    vec3 position = _vert_position + translation;
+    vec3 position = (_vert_position + translation) - u_CameraOffset;
+
     chromaMaterialEye = (u_ModelViewMatrix * vec4(position, 1.0)).xyz;
-    // Use the unshrunk UV and existing atlas texel size; no new bind group.
     chromaMaterialPhase = ivec2(round(_vert_tex_diffuse_coord / u_TexelSize)) & ivec2(3);
 
-#ifdef USE_FOG
     v_FragDistance = getFragDistance(position);
 
     int chunkId = int(_draw_id);
     int chunkFade = texelFetch(u_SectionTimeInfo, int((u_RegionID * 256u) + uint(chunkId))).r;
-    int fadeTime = u_CurrentTime - chunkFade;
-    float elapsed = float(fadeTime);
     float fade = clamp(float(u_CurrentTime - chunkFade) * u_FadePeriodInv, 0.0, 1.0);
-    fadeFactor = (chunkFade < 0) ? 1.0 : fade;
-#endif
+    v_fadeFactor = (chunkFade < 0) ? 1.0 : fade;
 
     // Transform the vertex position into model-view-projection space
     gl_Position = u_ProjectionMatrix * u_ModelViewMatrix * vec4(position, 1.0);

@@ -1,12 +1,14 @@
 # Chroma — player guide
 
-Coloured lights and world shadows for **Minecraft Java 26.3**. No mod is required. [Русский](README.ru.md).
+Coloured lights and world shadows for **Minecraft Java 26.4 with Vulkan**. No mod is required. [Русский](README.ru.md).
 
 ## Install
 
-1. Download `Chroma-26.3.zip`: [stable](https://github.com/JagerMeistars/Chroma/releases/latest) or [experimental with normal maps](https://github.com/JagerMeistars/Chroma/releases/tag/26.3-experimental).
+1. Get `Chroma-26.4.zip` from the build output or the matching release.
 2. Put the ZIP in `minecraft/resourcepacks`, then enable **only one Chroma pack** at highest priority in **Options → Resource Packs**. Every player who wants to see the effect must enable it.
-3. Enable **Improved Transparency**. After replacing the pack, press **F3+T**.
+3. Select **Prefer Vulkan** under **Graphics API**, then enable **Improved Transparency**. After replacing the pack, press **F3+T**.
+
+The pack includes a terrain adapter for Sodium 0.9.4 on Minecraft 26.4.
 
 ## Spawn your first lamp
 
@@ -66,7 +68,7 @@ Use `Rotation` to aim a spotlight. The hemisphere always points down.
 
 ## Global settings
 
-In the **experimental version**, all settings are in **`assets/chroma/shaders/include/settings.glsl`**.
+All settings are in **`assets/chroma/shaders/include/settings.glsl`**.
 
 Extract the pack into a folder in `resourcepacks`; `pack.mcmeta` and `assets` must be directly inside it. Enable that folder **instead of the ZIP**. Open `settings.glsl` in a text editor, change the value after the setting's name, save, then press **F3+T**.
 
@@ -88,7 +90,7 @@ Extract the pack into a folder in `resourcepacks`; `pack.mcmeta` and `assets` mu
 
 For more FPS, try `CHROMA_SHADOW_QUALITY 1` or turn shadows off with `CHROMA_SHADOWS_ENABLED 0`.
 
-## Normal maps (experimental)
+## Normal maps
 
 Normal maps add texture relief under **Chroma lamps**. They are included for vanilla opaque and cutout block textures; partially transparent textures and downloaded player-head skins retain their usual appearance. Relief does not change block shapes.
 
@@ -108,7 +110,7 @@ The converter is included in the Chroma ZIP. For JSON models with their own geom
 
 ## Optional flashlight
 
-Copy the [`datapacks/chroma_flashlight`](https://github.com/JagerMeistars/Chroma/tree/main/datapacks/chroma_flashlight) folder from the repository into your world's `datapacks` folder, then run as a player:
+Put `Chroma-Flashlight-Test-26.4.zip` in your world's `datapacks` folder, then run as a player:
 
 ```mcfunction
 /reload

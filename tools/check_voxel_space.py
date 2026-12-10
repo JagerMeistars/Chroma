@@ -66,7 +66,9 @@ def check_lod(rng):
         for i in range(16):
             assert ((result >> (i*2)) & 3) == (3 if any((w & 0x80000000) != 0 or (w & 0x40000000) != 0 and (w//16384)%65536 != 0 for w in records[i*32:(i+1)*32]) else 0)
     assert 'textureSize(InSampler, 0).y == 16384' in source
-    assert 'int record = index * 4' in source and '(word >> 14u) & 65535u' in source
+    assert 'ivec2 record = chromaVoxSurfaceTexel(v, 0);' in source
+    assert 'readWord(record + ivec2(slot, 0))' in source
+    assert '(word >> 14u) & 65535u' in source
     # Address the eight distinct input words at both supported mip dimensions.
     for n in (256, 128):
         columns, out_columns = n//16, n//32

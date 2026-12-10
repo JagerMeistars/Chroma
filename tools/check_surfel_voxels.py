@@ -24,7 +24,8 @@ def mask(word): return word>>14&65535
 
 def address(q,slot=0):
     x,y,z=(v&255 for v in q)
-    flat=SURFACES*(x+256*(y+256*z))+slot
+    phase=(y^(z>>3))&7
+    flat=SURFACES*(x+256*((y>>3)+32*(z+256*phase)))+slot
     return flat&4095,flat>>12
 
 def normal(word):
@@ -198,7 +199,10 @@ def run():
     shader=(ROOT/'assets/chroma/shaders/include/shadow_filter.glsl').read_text()
     assert 'uvec4 chromaVoxSurfaceData(' in source and 'bool chromaVoxDataRayHit(uvec4 data' in source
     assert '#define CHROMA_VOX_SURFACES 4' in source
-    assert 'CHROMA_VOX_SURFACES * (v.x + CHROMA_VOX_N * (v.y + CHROMA_VOX_N * v.z))' in source
+    assert 'int phase = (v.y ^ (v.z >> 3)) & 7;' in source
+    assert 'CHROMA_VOX_SURFACES * (v.x + 256 * ((v.y >> 3) + 32 * (v.z + 256 * phase)))' in source
+    assert '(yHigh << 3) | (phase ^ ((z >> 3) & 7))' in source
+    assert 'return pixel + ivec2(slot, 0);' in source
     assert 'data.x | data.y | data.z | data.w' in source
     assert 'bool chromaVoxDataRayAny(' in source and 'bool chromaOccupiedLod(' in source
     assert '(data >> 14u) & 65535u' in source and '0x40000000u' in source and '0x80000000u' in source
@@ -231,7 +235,12 @@ def run():
         q=tuple(rng.randrange(-120_000_000,120_000_000) for _ in range(3))
         for slot in range(SURFACES):
             x,y=address(q,slot);flat=x+4096*y;assert flat&3==slot
-            i=flat>>2;assert (i&255,i>>8&255,i>>16)==tuple(v&255 for v in q)
+            i=flat>>2
+            z=(i>>13)&255
+            phase=i>>21
+            wrapped_y=((i>>8)&31)*8+(phase^((z>>3)&7))
+            assert (i&255,wrapped_y,z)==tuple(v&255 for v in q)
+            assert y//2048==((q[1]^(q[2]>>3))&7)
             assert 0<=x<4096 and 0<=y<16384
             assert address(q,slot)==(address(q,0)[0]+slot,address(q,0)[1])
         word=rng.getrandbits(32);rgba=[word>>i&255 for i in (0,8,16,24)]

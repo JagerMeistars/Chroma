@@ -2,13 +2,13 @@
 
 ## English
 
-Coloured light and world shadows for **Minecraft Java 26.3**. A vanilla resource pack with up to 128 lights in five shapes.
+Coloured light and world shadows for **Minecraft Java 26.4 with Vulkan**. A vanilla resource pack with up to 128 lights in five shapes.
 
 ### Start
 
-1. Download `Chroma-26.3.zip`: [stable](https://github.com/JagerMeistars/Chroma/releases/latest) or [experimental](https://github.com/JagerMeistars/Chroma/releases/tag/26.3-experimental).
-2. Put the ZIP in `minecraft/resourcepacks`, enable it, and turn on **Improved Transparency**.
-3. Follow the [English guide](docs/README.en.md) to spawn lights. In the experimental version, all settings are in [`settings.glsl`](assets/chroma/shaders/include/settings.glsl); save changes and press **F3+T**.
+1. Get `Chroma-26.4.zip` from the build output or the matching release.
+2. Put the ZIP in `minecraft/resourcepacks`, enable it, and select **Prefer Vulkan** and **Improved Transparency** in Video Settings.
+3. Follow the [English guide](docs/README.en.md) to spawn lights. Edit [`settings.glsl`](assets/chroma/shaders/include/settings.glsl) in the unpacked pack and press **F3+T** to apply changes.
 
 ### Guides
 
@@ -17,13 +17,13 @@ Coloured light and world shadows for **Minecraft Java 26.3**. A vanilla resource
 
 ## Русский
 
-Цветной свет и мировые тени для **Minecraft Java 26.3**. Ресурспак без модов: до 128 источников пяти форм.
+Цветной свет и мировые тени для **Minecraft Java 26.4 с Vulkan**. Ресурспак без модов поддерживает до 128 источников пяти форм.
 
 ### Начать
 
-1. Скачай `Chroma-26.3.zip`: [стабильную версию](https://github.com/JagerMeistars/Chroma/releases/latest) или [экспериментальную](https://github.com/JagerMeistars/Chroma/releases/tag/26.3-experimental).
-2. Положи ZIP в `minecraft/resourcepacks`, включи его и **Improved Transparency**.
-3. Создавай источники по [русскому руководству](docs/README.ru.md). В экспериментальной версии все настройки находятся в [`settings.glsl`](assets/chroma/shaders/include/settings.glsl); после изменений нажми **F3+T**.
+1. Возьми `Chroma-26.4.zip` из результатов сборки или подходящего релиза.
+2. Положи ZIP в `minecraft/resourcepacks`, включи его и выбери **Prefer Vulkan** и **Improved Transparency** в настройках графики.
+3. Создавай источники по [русскому руководству](docs/README.ru.md). Для изменения [`settings.glsl`](assets/chroma/shaders/include/settings.glsl) распакуй ресурспак и после правки нажми **F3+T**.
 
 ### Руководства
 

@@ -1,4 +1,4 @@
-"""Check the final OIT noncaster mask against native 26.3, without a GPU/game.
+"""Check the final OIT noncaster mask against native 26.4, without a GPU/game.
 
 Native shader compilation and live material/lighting checks are separate.
 """
@@ -22,19 +22,23 @@ def compact(source):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prism', type=Path, default=Path(os.environ['APPDATA'])/'PrismLauncher')
+    parser.add_argument('--client-jar', type=Path)
     args = parser.parse_args()
-    jar_path = args.prism/'libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar'
+    jar_path = args.client_jar or args.prism/'libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar'
     javap = args.prism/'java/java-runtime-epsilon/bin/javap.exe'
 
     def bytecode(name):
         return subprocess.check_output([str(javap), '-p', '-c', '-classpath', str(jar_path), name], text=True)
 
-    pipelines = bytecode('net.minecraft.client.renderer.RenderPipelines')
+    pipelines = bytecode('net.minecraft.client.renderer.pipeline.RenderPipelines')
     blend = bytecode('com.mojang.renderpearl.api.pipeline.BlendFunction')
     level = bytecode('net.minecraft.client.renderer.LevelRenderer')
+    render_passes = bytecode('net.minecraft.client.renderer.RenderPassLayouts')
     composite = pipelines.split('String core/oit_composite', 1)[1].split('Field OIT_COMPOSITE:', 1)[0]
-    assert 'SAMPLER0_OIT_COEFFS_DEPTH_BOUNDS_SAMPLER' in composite
-    assert 'TRANSLUCENT_PREMULTIPLIED_ALPHA' in composite and 'RGBA8_UNORM' in composite
+    assert 'ACCUMULATE_OIT_COEFFS_DEPTH_BOUNDS_SAMPLER' in composite
+    assert 'TRANSLUCENT_PREMULTIPLIED_ALPHA' in composite and 'OIT_COMPOSITE_SUBPASS' in composite
+    oit_layout = render_passes.split('Field WATER_MASK:', 1)[1].split('Field OIT:', 1)[0]
+    assert 'RGBA8_UNORM' in oit_layout and 'D32_FLOAT' in oit_layout
     assert 'CompareOp.ALWAYS_PASS' in composite and re.search(r'iconst_1\s+\d+: invokespecial .*DepthStencilState', composite)
     premul = blend.split('Field TRANSLUCENT:', 1)[1].split('Field TRANSLUCENT_PREMULTIPLIED_ALPHA:', 1)[0]
     assert premul.count('BlendFactor.ONE:') == 2 and premul.count('BlendFactor.ONE_MINUS_SRC_ALPHA:') == 2
@@ -45,9 +49,9 @@ def main():
     main_pass = level.split('private void lambda$addMainPass$0(', 1)[1].split('private static ', 1)[0]
     assert main_pass.index('Method executeSolid:') < main_pass.index('Method executeOit:') < main_pass.index('Method executeOutline:')
     see_through = level.split('private void executeSeeThrough(', 1)[1].split('private void ', 1)[0]
-    assert 'getDepthTextureView' not in see_through
+    assert 'COLOR_ONLY' in see_through and 'getDepthTextureView' not in see_through
     outline = level.split('private void executeOutline(', 1)[1].split('private ', 1)[0]
-    assert 'getDepthTextureView' not in outline
+    assert 'COLOR_ONLY' in outline and 'getDepthTextureView' not in outline
     on_top = level.split('private void executeAlwaysOnTop(', 1)[1].split('private ', 1)[0]
     assert 'OptionalDouble.of' in on_top and 'dconst_0' in on_top
 
@@ -55,6 +59,7 @@ def main():
     with ZipFile(jar_path) as jar:
         native = jar.read(SHADER).decode().replace('\r\n', '\n')
     assert source == transform_oit_composite(native), 'Generated composite hook drifted'
+    assert 'subpassLoad(DepthBoundsSampler)' in source and 'subpassLoad(AccumulateSampler)' in source
     branch = re.compile(r'#if !CHROMA_STATIC_WORLD && CHROMA_TRANSPARENT_DEPTH_MASK\n(.*?)#else\n(.*?)#endif', re.S)
     match = branch.search(source)
     assert match and len(branch.findall(source)) == 1

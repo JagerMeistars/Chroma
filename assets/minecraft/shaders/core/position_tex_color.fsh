@@ -5,14 +5,7 @@
 #include <minecraft:projection.glsl>
 #include <chroma:auto_read.glsl>
 
-// Can't moj_import in things used during startup, when resource packs don't exist.
-// This is a copy of dynamicimports.glsl
-layout(std140) uniform DynamicTransforms {
-    mat4 ModelViewMat;
-    mat4 TextureMat;
-    vec4 ColorModulator;
-    vec3 ModelOffset;
-};
+#include <minecraft:dynamictransforms.glsl>
 
 #include <chroma:normal_material.glsl>
 
