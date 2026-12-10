@@ -49,6 +49,17 @@ def bundle_height_pack(base, heights, lookup, output):
                 contents[name] = archive.read(name)
     if TABLE_PNG not in contents or b'CHROMA_HEIGHT_ATLAS_AVAILABLE 1' not in contents.get(TABLE_INCLUDE, b''):
         raise ValueError('Expected a calibrated height atlas lookup')
+    readme = contents['README.md'].decode('utf-8').rstrip()
+    readme = readme.replace('](docs/', '](https://github.com/JagerMeistars/Chroma/blob/26.4/docs/')
+    readme = readme.replace('](LICENSE)', '](#chroma-license)')
+    sodium_license = 'sodium-adapter-licenses/LICENSE.md'
+    readme = readme.replace(f']({sodium_license})', '](#sodium-adapter-license)')
+    for title, name in (('Chroma license', 'LICENSE'), ('Sodium adapter license', sodium_license)):
+        license_text = contents[name].decode('utf-8').rstrip()
+        readme += f'\n\n## {title}\n\n```text\n{license_text}\n```'
+    contents['README.md'] = (readme + '\n').encode('utf-8')
+    omitted = {'docs', 'sodium-adapter-licenses', 'LICENSE'}
+    contents = {name: data for name, data in contents.items() if name.split('/')[0] not in omitted}
     metadata = json.loads(contents['pack.mcmeta'])
     metadata['pack']['description'] = 'Chroma 26.4'
     contents['pack.mcmeta'] = json.dumps(metadata, ensure_ascii=False).encode()

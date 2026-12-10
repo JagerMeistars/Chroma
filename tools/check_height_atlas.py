@@ -96,6 +96,10 @@ class HeightAtlasTest(unittest.TestCase):
             with ZipFile(base, 'w') as archive:
                 archive.writestr('pack.mcmeta', '{"pack":{"description":"Base","pack_format":104}}')
                 archive.writestr(TABLE_INCLUDE, '#define CHROMA_HEIGHT_ATLAS_AVAILABLE 0')
+                archive.writestr('README.md', '[Guide](docs/README.en.md)\n')
+                archive.writestr('docs/README.en.md', 'source guide')
+                archive.writestr('LICENSE', 'Chroma copyright and permission')
+                archive.writestr('sodium-adapter-licenses/LICENSE.md', 'Sodium notices')
             height_name = 'assets/minecraft/textures/block/stone_h.png'
             with ZipFile(heights, 'w') as archive:
                 archive.writestr(height_name, b'raw height')
@@ -111,6 +115,12 @@ class HeightAtlasTest(unittest.TestCase):
                     'description': 'Chroma 26.4',
                     'pack_format': 104,
                 })
+                self.assertFalse(any(name.split('/')[0] in {'docs', 'sodium-adapter-licenses', 'LICENSE'}
+                                     for name in archive.namelist()))
+                readme = archive.read('README.md').decode()
+                self.assertIn('https://github.com/JagerMeistars/Chroma/blob/26.4/docs/README.en.md', readme)
+                self.assertIn('Chroma copyright and permission', readme)
+                self.assertIn('Sodium notices', readme)
             good = output.read_bytes()
             with ZipFile(heights, 'a') as archive:
                 archive.writestr(height_name.replace('_h.png', '.png'), b'diffuse')
