@@ -50,7 +50,7 @@ def bundle_height_pack(base, heights, lookup, output):
     if TABLE_PNG not in contents or b'CHROMA_HEIGHT_ATLAS_AVAILABLE 1' not in contents.get(TABLE_INCLUDE, b''):
         raise ValueError('Expected a calibrated height atlas lookup')
     metadata = json.loads(contents['pack.mcmeta'])
-    metadata['pack']['description'] = 'Chroma 26.4 | Vanilla height maps'
+    metadata['pack']['description'] = 'Chroma 26.4'
     contents['pack.mcmeta'] = json.dumps(metadata, ensure_ascii=False).encode()
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='chroma-height-bundle-', dir=output.parent) as scratch:
@@ -79,7 +79,7 @@ def build_base():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--vanilla-heights', action='store_true',
-                        help='Also bundle generated vanilla block height maps and a calibrated lookup')
+                        help='Build the release ZIP with vanilla block height maps and a calibrated lookup')
     parser.add_argument('--client-jar', type=Path, help='Official Minecraft 26.4 JAR for height generation')
     parser.add_argument('--client-metadata', type=Path, help='Official Minecraft 26.4 version JSON')
     parser.add_argument('--prism', type=Path, help='Prism Launcher directory')
@@ -99,7 +99,7 @@ def main():
     metadata = args.client_metadata or AUDIT / f'minecraft-{VERSION}.json'
     if args.client_metadata is None and args.client_jar.with_suffix('.json').is_file():
         metadata = args.client_jar.with_suffix('.json')
-    output = base.with_name('Chroma-26.4-full-height.zip')
+    output = base.parent / 'release-26.4' / base.name
     report = AUDIT / 'full-height-author.json'
     with TemporaryDirectory(prefix='chroma-full-height-', dir=base.parent) as scratch:
         heights, lookup = (Path(scratch) / name for name in ('height-maps.zip', 'height-lookup.zip'))
@@ -109,7 +109,7 @@ def main():
                                   anisotropy_bit=args.anisotropy_bit)
         bundle_height_pack(base, heights, lookup, output)
     checksum = hashlib.sha256(output.read_bytes()).hexdigest()
-    output.with_suffix('.zip.sha256').write_text(f'{checksum}  {output.name}\n', encoding='ascii')
+    output.with_name('SHA256SUMS.txt').write_text(f'{checksum}  {output.name}\n', encoding='ascii')
     summary.update(output=str(output), bytes=output.stat().st_size, sha256=checksum)
     print(json.dumps(summary))
 

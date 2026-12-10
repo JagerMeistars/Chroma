@@ -6,8 +6,8 @@ Coloured light and world shadows for **Minecraft Java 26.4 with Vulkan**. A vani
 
 ### Start
 
-1. Get `Chroma-26.4.zip` from the build output or the matching release.
-2. Put the ZIP in `minecraft/resourcepacks`, enable it, and select **Prefer Vulkan** and **Improved Transparency** in Video Settings.
+1. Get `Chroma-26.4.zip` from the release. It includes the vanilla block height maps.
+2. Put the ZIP in `minecraft/resourcepacks` and enable it. In Video Settings select **Prefer Vulkan** and **Improved Transparency**, set mipmap level to 4, and turn off anisotropic filtering.
 3. Follow the [English guide](docs/README.en.md) to spawn lights. Edit [`settings.glsl`](assets/chroma/shaders/include/settings.glsl) in the unpacked pack and press **F3+T** to apply changes.
 
 ### Guides
@@ -21,8 +21,8 @@ Coloured light and world shadows for **Minecraft Java 26.4 with Vulkan**. A vani
 
 ### Начать
 
-1. Возьми `Chroma-26.4.zip` из результатов сборки или подходящего релиза.
-2. Положи ZIP в `minecraft/resourcepacks`, включи его и выбери **Prefer Vulkan** и **Improved Transparency** в настройках графики.
+1. Возьми `Chroma-26.4.zip` из релиза. В архив уже входят карты высот ванильных блоков.
+2. Положи ZIP в `minecraft/resourcepacks` и включи его. В настройках графики выбери **Prefer Vulkan** и **Improved Transparency**, установи mipmap 4 и выключи анизотропную фильтрацию.
 3. Создавай источники по [русскому руководству](docs/README.ru.md). Для изменения [`settings.glsl`](assets/chroma/shaders/include/settings.glsl) распакуй ресурспак и после правки нажми **F3+T**.
 
 ### Руководства

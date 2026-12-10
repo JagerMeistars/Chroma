@@ -112,9 +112,9 @@ The shader estimates slope from neighboring height texels. Surfaces without `*_h
 
 ### Bundled vanilla set
 
-`Chroma-26.4-full-height.zip` contains Chroma, 1,236 generated vanilla block height maps, and their shared atlas lookup. Enable this archive on a Vulkan profile with mipmap level 4 and anisotropic filtering off. The lookup is calibrated for a profile with only this resource pack enabled.
+The `Chroma-26.4.zip` release contains Chroma, 1,236 generated vanilla block height maps, and their shared atlas lookup. Enable this archive on a Vulkan profile with mipmap level 4 and anisotropic filtering off. The lookup is calibrated for a profile with only this resource pack enabled.
 
-The height maps use local brightness changes in the original textures. Generation preserves cutouts and animation frame layouts. Empty, uniform, and partially transparent sprites are skipped. Rebuild from the source checkout with:
+The height maps use local brightness changes in the original textures. Generation preserves cutouts and animation frame layouts. Empty, uniform, and partially transparent sprites are skipped. The command below builds the release archive in `dist/release-26.4`.
 
 ```shell
 python -m pip install numpy Pillow

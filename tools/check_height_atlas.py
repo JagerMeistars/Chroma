@@ -107,7 +107,10 @@ class HeightAtlasTest(unittest.TestCase):
             with ZipFile(output) as archive:
                 self.assertEqual(archive.read(TABLE_INCLUDE), data)
                 self.assertEqual(archive.read(height_name), b'raw height')
-                self.assertEqual(json.loads(archive.read('pack.mcmeta'))['pack']['pack_format'], 104)
+                self.assertEqual(json.loads(archive.read('pack.mcmeta'))['pack'], {
+                    'description': 'Chroma 26.4',
+                    'pack_format': 104,
+                })
             good = output.read_bytes()
             with ZipFile(heights, 'a') as archive:
                 archive.writestr(height_name.replace('_h.png', '.png'), b'diffuse')
