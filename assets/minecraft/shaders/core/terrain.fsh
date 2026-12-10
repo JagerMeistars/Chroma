@@ -11,7 +11,7 @@
 #endif
 
 #include <minecraft:projection.glsl>
-#include <chroma:normal_material.glsl>
+#include <chroma:height_material.glsl>
 
 uniform sampler2D Sampler0;
 #ifdef IMPROVED_FOG
@@ -85,13 +85,14 @@ vec4 calculateFinalColor(vec4 color) {
 }
 #endif
 
-layout(location = 6) flat in ivec2 chromaMaterialPhase;
+layout(location = 6) flat in ivec4 chromaHeightRect;
+layout(location = 7) flat in ivec2 chromaDiffuseOrigin;
 
 layout(location = 5) in vec3 chromaMaterialEye;
 
 void main() {
-    ChromaMaterial chromaMaterial = chromaSampleTerrainMaterial(Sampler0, texCoord0, (UseRgss == 1 ? sampleRGSS(Sampler0, texCoord0, 1.0f / TextureSize) : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize)), chromaMaterialPhase, UseRgss == 1);
-    vec4 color = chromaMaterial.color * vertexColor;
+    vec4 color = (UseRgss == 1 ? sampleRGSS(Sampler0, texCoord0, 1.0f / TextureSize)
+                               : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize)) * vertexColor;
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
@@ -118,8 +119,8 @@ void main() {
     if (ALPHA_CUTOUT >= 0.5)
     #endif
     if (ProjMat[2][3] != 0.0)
-        fragColor.a = chromaMaterial.mapped ? chromaMaterialAlpha(chromaMaterial,
-            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat))) : 1.0;
+        fragColor.a = chromaHeightMaterialAlpha(Sampler0, texCoord0, chromaMaterialEye,
+            transpose(mat3(ModelViewMat)), chromaHeightRect, chromaDiffuseOrigin);
     #endif
     #endif
 }

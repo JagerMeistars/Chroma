@@ -12,7 +12,6 @@ layout(location = 3) out float v_fadeFactor;
 
 // Chroma material data uses free locations, leaving 4/5 available to fog extensions.
 layout(location = 6) out vec3 chromaMaterialEye;
-layout(location = 7) flat out ivec2 chromaMaterialPhase;
 
 uniform isamplerBuffer u_SectionTimeInfo;
 
@@ -49,7 +48,6 @@ void main() {
     vec3 position = (_vert_position + translation) - u_CameraOffset;
 
     chromaMaterialEye = (u_ModelViewMatrix * vec4(position, 1.0)).xyz;
-    chromaMaterialPhase = ivec2(round(_vert_tex_diffuse_coord / u_TexelSize)) & ivec2(3);
 
     v_FragDistance = getFragDistance(position);
 

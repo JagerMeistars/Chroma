@@ -18,25 +18,16 @@ def transform_vertex(source):
     source = insert_after(source, 'layout(location = 3) out float v_fadeFactor;\n', '''
 // Chroma material data uses free locations, leaving 4/5 available to fog extensions.
 layout(location = 6) out vec3 chromaMaterialEye;
-layout(location = 7) flat out ivec2 chromaMaterialPhase;
 ''')
     return insert_after(source, '    vec3 position = (_vert_position + translation) - u_CameraOffset;\n', '''
     chromaMaterialEye = (u_ModelViewMatrix * vec4(position, 1.0)).xyz;
-    chromaMaterialPhase = ivec2(round(_vert_tex_diffuse_coord / u_TexelSize)) & ivec2(3);
 ''')
 
 
 def transform_fragment(source):
     source = insert_after(source, '#include <minecraft:oit.glsl>\n', '''
-#include <chroma:normal_material.glsl>
+#include <chroma:height_material.glsl>
 layout(location = 6) in vec3 chromaMaterialEye;
-layout(location = 7) flat in ivec2 chromaMaterialPhase;
-''')
-    source = insert_after(source, '''    vec4 color = u_UseRGSS ? sampleRGSS(u_BlockTex, v_TexCoord, u_TexelSize) : sampleNearest(u_BlockTex, v_TexCoord, u_TexelSize);
-''', '''    ivec2 phase = textureSize(u_BlockTex, 2).x > 0 ? ivec2(0) : chromaMaterialPhase;
-    ChromaMaterial material = chromaSampleTerrainMaterial(u_BlockTex, v_TexCoord,
-        color, phase, u_UseRGSS);
-    color = material.color;
 ''')
     return insert_after(source, '    fragColor = calculateFinalColor(color);\n', '''
     #if !defined(OIT_ACCUMULATE)
@@ -45,8 +36,8 @@ layout(location = 7) flat in ivec2 chromaMaterialPhase;
     if (ALPHA_CUTOUT >= 0.5)
     #endif
     if (u_ProjectionMatrix[2][3] != 0.0)
-        fragColor.a = material.mapped ? chromaMaterialAlpha(material, chromaMaterialEye,
-            v_TexCoord, transpose(mat3(u_ModelViewMatrix))) : 1.0;
+        fragColor.a = chromaHeightMaterialAlpha(u_BlockTex, v_TexCoord,
+            chromaMaterialEye, transpose(mat3(u_ModelViewMatrix)));
     #endif
 ''')
 

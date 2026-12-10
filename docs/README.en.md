@@ -90,29 +90,23 @@ Extract the pack into a folder in `resourcepacks`; `pack.mcmeta` and `assets` mu
 
 For more FPS, try `CHROMA_SHADOW_QUALITY 1` or turn shadows off with `CHROMA_SHADOWS_ENABLED 0`.
 
-## Normal maps
+## Height maps
 
-Normal maps change how **Chroma lamps** light a surface. Block geometry determines its shape and shadow. Opaque and cutout textures support relief. Partially transparent textures and downloaded player-head skins retain their usual appearance.
+Separate `*_h.png` sprites in the block atlas control relief under Chroma lamps. Blocks and models use their original textures for color and coverage. Geometry determines silhouettes and shadows. Relief applies to opaque and cutout faces.
 
-### Your own textures and models
-
-1. Put `stone_h.png` next to `stone.png` with the same dimensions. Use a grayscale PNG. White raises the surface and black lowers it. An animated texture needs a height map for its full sprite sheet. The converter reads frame layout from `stone.png.mcmeta`.
-
-   You can also provide `stone_n.png`, an OpenGL RGB normal map where `(128, 128, 255)` is flat. When both maps exist, the converter uses `_n.png`. Block textures with neither map get relief generated from the original texture's brightness.
-2. Extract Chroma and open a terminal in that folder. With Python installed, run:
+1. Create a resource pack with `assets/minecraft/textures/block/stone_h.png` for vanilla stone. Use a grayscale PNG at the same size as the color texture. White raises the surface and black lowers it. For animated textures, paint relief across the entire sprite sheet.
+2. Run the generator from the extracted Chroma folder. It uses Python with Pillow, Minecraft 26.4 installed in Prism Launcher, and the official Minecraft version JSON. List your active packs using `--pack` from lowest to highest priority, including Chroma and the height map pack.
 
 ```shell
-python -m pip install numpy Pillow
-python tools/normal_maps.py --source MyPack --output MyPack-Chroma
+python -m pip install Pillow
+python tools/height_atlas.py --client-jar minecraft-26.4-client.jar --client-metadata minecraft-26.4.json --pack Chroma-26.4.zip --pack MyHeights.zip --mip 4 --output MyHeights-Lookup.zip
 ```
 
-3. Put `MyPack-Chroma` in `resourcepacks` and enable it **above Chroma**. Convert the source again and reload resources after editing a texture or map.
+3. Enable `MyHeights-Lookup.zip` above the listed packs and keep the source `*_h.png` pack enabled. The generated ZIP contains sprite coordinates in the shared atlas and animation metadata when a height map follows an animated texture.
 
-The converter accepts a folder or ZIP. For a vanilla block you can include just its height map, such as `assets/minecraft/textures/block/stone_h.png`. The converter reads the original texture from the Minecraft 26.4 client JAR. Use `--client-jar` if the JAR is outside the Prism Launcher installation. Set `--strength` to adjust relief during height-map conversion.
+Match the game's mipmap setting with `--mip`. With anisotropic filtering enabled, pass `maxAnisotropyBit` from `options.txt` with `--anisotropy-bit`. Use 0 for other filters. Rebuild the table and reload resources after changing the selected packs, filtering settings, or texture dimensions. Pass `--prism` if Prism Launcher is installed in another directory.
 
-The converter turns heights into slopes and encodes them in texture alpha. Chroma reads the slopes from the vanilla texture atlas. Height maps and normal maps have the same rendering cost. `CHROMA_NORMAL_MAPS 0` disables relief lighting while the decoder continues to restore texture coverage.
-
-For JSON models with custom geometry, align UV boundaries to whole pixels of the original texture. Rotated and mirrored UVs are supported. Flat items whose shapes Minecraft generates from texture transparency keep their original textures and silhouettes.
+The shader estimates slope from neighboring height texels. Surfaces without `*_h.png` use their geometric normals. Adjust relief with `CHROMA_NORMAL_STRENGTH` or switch it off with `CHROMA_NORMAL_MAPS 0`.
 
 ## Optional flashlight
 

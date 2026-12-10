@@ -6,6 +6,7 @@
 #include <minecraft:projection.glsl>
 #include <minecraft:sample_lightmap.glsl>
 #include <minecraft:terrainglobals.glsl>
+#include <chroma:height_atlas.glsl>
 #ifndef MULTIDRAW_TERRAIN
     #include <minecraft:chunksection.glsl>
 #endif
@@ -21,6 +22,7 @@ uniform sampler2D Sampler2;
 #endif
 
 uniform usamplerBuffer TerrainVertexBuffer;
+uniform sampler2D Sampler0;
 
 layout(location = 0) out float sphericalVertexDistance;
 layout(location = 1) out float cylindricalVertexDistance;
@@ -42,6 +44,7 @@ struct VertexData {
     vec4 color;
     vec2 UV0;
     vec2 UV2;
+    ChromaHeightRegion heightRegion;
 };
 
 VertexData decodeVertex(usamplerBuffer vertexBuffer, ivec2 vertexBufferOffsets, int vertexID) {
@@ -79,12 +82,22 @@ VertexData decodeVertex(usamplerBuffer vertexBuffer, ivec2 vertexBufferOffsets, 
     vec4 color = vec4(unpackUnorm(colorPacked).yzw * brightness, 1.0f) ;
     vec2 UV0 = vec2(bakedPackedData1.w, uv0V);
 
-    return VertexData(position, color, UV0, UV2);
+    ChromaHeightRegion heightRegion = chromaNoHeightRegion();
+#if CHROMA_NORMAL_MAPS && CHROMA_HEIGHT_ATLAS_AVAILABLE && !defined(OIT)
+    // Use a point inside the quad so every corner selects the same sprite,
+    // including stretched UVs and coordinates at an atlas tile boundary.
+    int opposite = vertexBufferOffsets.y + bakedQuadIndex * PER_BAKED_FACE_INCREMENT
+                 + (cornerID ^ 2) * PER_BAKED_FACE_VERTEX_INCREMENT;
+    vec2 oppositeUV = vec2(uintBitsToFloat(texelFetch(vertexBuffer, opposite).w),
+                           uintBitsToFloat(texelFetch(vertexBuffer, opposite + 1).r));
+    heightRegion = chromaHeightRegion(Sampler0, (UV0 + oppositeUV) * 0.5);
+#endif
+    return VertexData(position, color, UV0, UV2, heightRegion);
 }
 
 layout(location = 5) out vec3 chromaMaterialEye;
-layout(location = 6) flat out ivec2 chromaMaterialPhase;
-uniform sampler2D Sampler0;
+layout(location = 6) flat out ivec4 chromaHeightRect;
+layout(location = 7) flat out ivec2 chromaDiffuseOrigin;
 
 void main() {
     VertexData vertexData = decodeVertex(TerrainVertexBuffer, BufferStartOffsets, gl_VertexIndex);
@@ -92,10 +105,8 @@ void main() {
     vec3 pos = vertexData.position + (ChunkPosition - CameraBlockPos) + CameraOffset;
     gl_Position = ProjMat * ModelViewMat * vec4(pos, 1.0);
     chromaMaterialEye = (ModelViewMat * vec4(pos, 1.0)).xyz;
-    // Atlas mip 0/1 padding can shift the sprite off the 4x4 grid.
-    // Native pixel-aligned model UVs retain that phase at every vertex.
-    chromaMaterialPhase = textureSize(Sampler0, 2).x > 0 ? ivec2(0) :
-        (ivec2(round(vertexData.UV0 * vec2(textureSize(Sampler0, 0)))) & ivec2(3));
+    chromaHeightRect = vertexData.heightRegion.height;
+    chromaDiffuseOrigin = vertexData.heightRegion.diffuseOrigin;
 
     sphericalVertexDistance = fog_spherical_distance(pos);
     cylindricalVertexDistance = fog_cylindrical_distance(pos);

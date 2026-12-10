@@ -77,12 +77,6 @@ def main():
         assert shader == extract_core.transform_screen_overlay(vanilla), rel
         stripped = shader.replace(extract_core.SCREEN_OVERLAY_FRAGMENT_BRANCH, '').replace(
             '\n' + extract_core.POSITION_COLOR_FRAGMENT_INCLUDES, '')
-        stripped = stripped.replace(extract_core.MATERIAL_INCLUDE + '\n', '')
-        stripped = stripped.replace('layout(location = 2) flat in ivec2 chromaMaterialPhase;\n\n', '')
-        stripped = stripped.replace(
-            '    ChromaMaterial chromaMaterial = chromaSampleMaterial(Sampler0, texCoord0, texture(Sampler0, texCoord0), chromaMaterialPhase);\n'
-            '    vec4 color = chromaMaterial.color * vertexColor;\n',
-            '    vec4 color = texture(Sampler0, texCoord0) * vertexColor;\n')
         assert stripped == vanilla
         # The only injected discard is nested under the perspective condition;
         # orthographic GUI projection has ProjMat[2][3] == 0 and bypasses it.
@@ -105,8 +99,9 @@ def main():
                     assert 'gl_Position = ProjMat * ModelViewMat * vec4(pos, 1.0);' in shader, rel
                 else:
                     assert 'fragColor = calculateFinalColor(color);' in shader, rel
-                    sampler = 'chromaSampleTerrainMaterial(' if stem == 'terrain' else 'chromaSampleMaterial('
+                    sampler = 'sampleRGSS(Sampler0' if stem == 'terrain' else 'texture(Sampler0, texCoord0)'
                     assert shader.index(sampler) < shader.index('if (color.a < ALPHA_CUTOUT)'), rel
+                    assert shader.index('fragColor = calculateFinalColor(color);') < shader.index('fragColor.a = chromaHeightMaterialAlpha('), rel
                 checked.append(rel)
 
     # The full scan must include the final packet at every supported resolution,
@@ -120,7 +115,7 @@ def main():
             y = height - 4 - 3 * (address // (width // 4))
             assert 0 <= x and x + 3 < width and 0 <= y and y + 1 < height - 1
     result = {'generated_shaders_checked': checked,
-              'terrain_override_required': 'material normal maps only; no source transport',
+              'terrain_override_required': 'height metadata only; no source transport',
               'header_depth': 1.0,
               'header_bound': 'capacity - 1, identical for every writer',
               'resolutions': resolutions,
