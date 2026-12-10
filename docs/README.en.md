@@ -92,11 +92,13 @@ For more FPS, try `CHROMA_SHADOW_QUALITY 1` or turn shadows off with `CHROMA_SHA
 
 ## Normal maps
 
-Normal maps add texture relief under **Chroma lamps**. They are included for vanilla opaque and cutout block textures; partially transparent textures and downloaded player-head skins retain their usual appearance. Relief does not change block shapes.
+Normal maps change how **Chroma lamps** light a surface. Block geometry determines its shape and shadow. Opaque and cutout textures support relief. Partially transparent textures and downloaded player-head skins retain their usual appearance.
 
 ### Your own textures and models
 
-1. Keep your usual diffuse texture, for example `stone.png`. Add `stone_n.png` beside it with the **same dimensions**: an OpenGL RGB normal map; a flat normal is `(128, 128, 255)`. Block textures without a normal map get a generated one.
+1. Put `stone_h.png` next to `stone.png` with the same dimensions. Use a grayscale PNG. White raises the surface and black lowers it. An animated texture needs a height map for its full sprite sheet. The converter reads frame layout from `stone.png.mcmeta`.
+
+   You can also provide `stone_n.png`, an OpenGL RGB normal map where `(128, 128, 255)` is flat. When both maps exist, the converter uses `_n.png`. Block textures with neither map get relief generated from the original texture's brightness.
 2. Extract Chroma and open a terminal in that folder. With Python installed, run:
 
 ```shell
@@ -104,9 +106,13 @@ python -m pip install numpy Pillow
 python tools/normal_maps.py --source MyPack --output MyPack-Chroma
 ```
 
-3. Put `MyPack-Chroma` in `resourcepacks`, enable it **above Chroma**, then press **F3+T**. Keep the original pack for later edits; convert it again after changes.
+3. Put `MyPack-Chroma` in `resourcepacks` and enable it **above Chroma**. Convert the source again and reload resources after editing a texture or map.
 
-The converter is included in the Chroma ZIP. For JSON models with their own geometry, align UV boundaries to whole pixels of the original texture; rotated and mirrored UVs are supported. Flat items whose shapes Minecraft generates from texture transparency keep their original textures and silhouettes, without relief.
+The converter accepts a folder or ZIP. For a vanilla block you can include just its height map, such as `assets/minecraft/textures/block/stone_h.png`. The converter reads the original texture from the Minecraft 26.4 client JAR. Use `--client-jar` if the JAR is outside the Prism Launcher installation. Set `--strength` to adjust relief during height-map conversion.
+
+The converter turns heights into slopes and encodes them in texture alpha. Chroma reads the slopes from the vanilla texture atlas. Height maps and normal maps have the same rendering cost. `CHROMA_NORMAL_MAPS 0` disables relief lighting while the decoder continues to restore texture coverage.
+
+For JSON models with custom geometry, align UV boundaries to whole pixels of the original texture. Rotated and mirrored UVs are supported. Flat items whose shapes Minecraft generates from texture transparency keep their original textures and silhouettes.
 
 ## Optional flashlight
 

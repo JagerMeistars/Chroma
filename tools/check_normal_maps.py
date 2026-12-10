@@ -241,6 +241,104 @@ def check_pack(client_jar):
                    for y in range(wool.shape[0]) for x in range(wool.shape[1]))
 
 
+def check_height_maps():
+    def height_png(values):
+        stream = BytesIO()
+        Image.fromarray(values).save(stream, format='PNG')
+        return stream.getvalue()
+
+    with TemporaryDirectory(prefix='chroma-height-') as temp:
+        root = Path(temp)
+        source, output = root / 'source', root / 'output'
+        custom = source / 'assets/test/textures/custom'
+        custom.mkdir(parents=True)
+        diffuse = np.full((4, 4, 4), 255, dtype=np.uint8)
+        diffuse[..., :3] = (24, 81, 125)
+        (custom / 'relief.png').write_bytes(png(diffuse))
+        height = np.tile(np.array([0, 21845, 43690, 65535], dtype=np.uint16), (4, 1))
+        height_path = custom / 'relief_h.png'
+        height_path.write_bytes(height_png(height))
+        sidecar_meta = custom / 'relief_h.png.mcmeta'
+        sidecar_meta.write_text('{}')
+        absent_jar = root / 'absent.jar'
+        nm.convert_pack(source, output, client_jar=absent_jar)
+        material_path = output / 'assets/test/textures/custom/relief.png'
+        encoded = nm.image_rgba(material_path.read_bytes())
+        rgb, slopes, alpha = nm.decode_pixel(encoded, 8, 4)
+        assert np.array_equal(rgb, (24, 81, 125)) and alpha == 255
+        assert slopes[0] < -.5 and slopes[1] == 0, '16-bit horizontal height gradient must point left'
+        assert not (material_path.parent / height_path.name).exists(), 'Do not ship the height image in the atlas'
+        assert not (material_path.parent / sidecar_meta.name).exists()
+        nm.convert_pack(source, output, strength=0, client_jar=absent_jar)
+        neutral = nm.image_rgba(material_path.read_bytes())
+        assert np.array_equal(nm.decode_pixel(neutral, 8, 4)[1], (0, 0))
+
+        authored = diffuse.copy()
+        authored[..., :3] = (128, 255, 255)
+        normal_path = custom / 'relief_n.png'
+        normal_path.write_bytes(png(authored))
+        height_path.write_bytes(png(diffuse))  # Invalid grayscale if _n does not win.
+        nm.convert_pack(source, output, strength=0, client_jar=absent_jar)
+        encoded = nm.image_rgba(material_path.read_bytes())
+        assert np.array_equal(nm.decode_pixel(encoded, 8, 4)[1], (0, 1)), '_n must take precedence and ignore strength'
+        normal_path.unlink()
+        last_good_output = material_path.read_bytes()
+        for malformed, reason in [(png(diffuse), 'grayscale'), (height_png(height[:, :2]), 'dimensions')]:
+            height_path.write_bytes(malformed)
+            try:
+                nm.convert_pack(source, output, client_jar=absent_jar)
+            except ValueError as error:
+                assert reason in str(error).lower(), error
+            else:
+                raise AssertionError(f'Invalid height map accepted: {reason}')
+            assert material_path.read_bytes() == last_good_output, 'Invalid _h input must not overwrite a usable output'
+        # High height below transparent texels does not influence covered neighbors.
+        diffuse[:, 0, 3] = 0
+        (custom / 'relief.png').write_bytes(png(diffuse))
+        neutral_rgb = np.zeros((4, 4, 3), dtype=np.uint8)
+        neutral_rgb[:, 0] = 255
+        height_path.write_bytes(png(neutral_rgb))
+        nm.convert_pack(source, output, client_jar=absent_jar)
+        encoded = nm.image_rgba(material_path.read_bytes())
+        assert np.all(encoded[:, :4, 3] == 0)
+        assert np.array_equal(nm.decode_pixel(encoded, 4, 4)[1], (0, 0))
+
+        # Height-only ZIP overlays preserve the vanilla diffuse, animation,
+        # metadata and generated-item silhouettes. Adjacent frames are independent.
+        block = 'assets/minecraft/textures/block/dandelion.png'
+        animation = {'animation': {'width': 4, 'height': 4, 'frames': [1, 0]}}
+        original = png(np.tile(diffuse, (2, 1, 1)))
+        mock_client = root / 'client.jar'
+        with ZipFile(mock_client, 'w') as archive:
+            archive.writestr(block, original)
+            archive.writestr(block + '.mcmeta', json.dumps(animation))
+        layers = np.full((8, 4), 255, dtype=np.uint8)
+        layers[:4] = 0
+        source_zip = root / 'height.zip'
+        height_name = block.removesuffix('.png') + '_h.png'
+        with ZipFile(source_zip, 'w') as archive:
+            archive.writestr(height_name, height_png(layers))
+            archive.writestr('pack.mcmeta', '{"pack":{"description":"Height overlay"}}')
+        overlay = root / 'overlay'
+        nm.convert_pack(source_zip, overlay, client_jar=mock_client)
+        encoded = nm.image_rgba((overlay / block).read_bytes())
+        assert np.array_equal(nm.decode_pixel(encoded, 4, 12)[1], (0, 0))
+        assert np.array_equal(nm.decode_pixel(encoded, 4, 16)[1], (0, 0))
+        metadata = json.loads((overlay / (block + '.mcmeta')).read_bytes())
+        assert metadata['animation'] == {'width': 16, 'height': 16, 'frames': [1, 0]}
+        assert metadata['texture']['mipmap_strategy'] == 'mean'
+        assert (overlay / 'pack.mcmeta').read_bytes() == b'{"pack":{"description":"Height overlay"}}'
+        model = 'assets/minecraft/models/item/dandelion.json'
+        clone = 'assets/chroma/textures/item/chroma_normal_original/minecraft/block/dandelion.png'
+        assert (overlay / model).is_file()
+        assert (overlay / clone).read_bytes() == original
+        assert not (overlay / height_name).exists()
+        with ZipFile(source_zip, 'w') as archive:
+            archive.writestr('pack.mcmeta', '{"pack":{"description":"Height overlay"}}')
+        assert nm.convert_pack(source_zip, overlay, client_jar=absent_jar)['converted'] == 0
+        assert all(not (overlay / name).exists() for name in (block, block + '.mcmeta', model, clone))
+
+
 def check_native_textures(client_jar):
     """Scan every4x4 window, not just aligned texels, for accidental signatures."""
     if not client_jar.is_file():
@@ -372,6 +470,7 @@ def main():
     check_transport()
     check_normals()
     check_pack(client_jar)
+    check_height_maps()
     check_obsolete_outputs()
     native_count = check_native_textures(client_jar)
     print(f'PASS: RGB, signature/mips, coverage, normals, animation, custom pack ownership/reruns; {native_count} native textures without collisions')

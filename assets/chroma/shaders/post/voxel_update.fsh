@@ -20,6 +20,7 @@ layout(location = 9) flat in mat3 cameraRot;
 layout(location = 12) flat in int historyValid;
 layout(location = 13) flat in ivec3 previousOrigin;
 layout(location = 14) flat in uint frame;
+layout(location = 15) flat in vec3 voxelFrustumExtent;
 layout(location = 0) out vec4 fragColor;
 #include <chroma:depth_support.glsl>
 
@@ -402,6 +403,17 @@ void main() {
     // Persistent output equals history before this pass. Leave unchanged cells
     // untouched; the history pass uses exactly the same phase and prior origin.
     if (retained && !updateSlice) discard;
+    vec3 centre = chromaVoxCentre(voxel);
+    vec4 clip = cameraProj * vec4(cameraRot * centre, 1.0);
+    vec3 side = vec3(abs(clip.xy), 0.0);
+    vec3 margin = 0.001 * (1.0 + abs(clip.w) + side);
+    // Cull only where the entire expanded cell lies outside one side plane
+    // or behind the eye. A vacancy proof needs an in-cell, on-screen hit.
+    if (any(greaterThan(side - clip.w, voxelFrustumExtent + margin))) {
+        if (retained) discard;
+        fragColor = vec4(0.0);
+        return;
+    }
     uvec4 records = uvec4(0u);
     if (retained) {
         for (int i = 0; i < CHROMA_VOX_SURFACES; ++i)
@@ -427,7 +439,7 @@ void main() {
     uvec4 positives = uvec4(0u);
     bool positive;
     vec3 hit, normal;
-    observeBox(chromaVoxCentre(voxel), CHROMA_VOX_CELL, voxel,
+    observeBox(centre, CHROMA_VOX_CELL, voxel,
         cameraProj, cameraInvProj, cameraRot, size, positive, hit, normal);
     // A quantized oblique plane can have a subpixel clipped footprint forever.
     // The existing complete volume proof still confirms that this whole cell

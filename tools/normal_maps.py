@@ -16,6 +16,7 @@ import numpy as np
 from PIL import Image
 
 FORMAT = 'chroma-normal-alpha-4x4-v1'
+HEIGHT_SUFFIX = '_h.png'
 DEFAULT_STRENGTH = 2.0
 CLIENT_JAR = Path(os.environ.get('APPDATA', '.')) / (
     'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
@@ -47,6 +48,30 @@ def image_rgba(data):
         return np.array(image.convert('RGBA'))
 
 
+def has_fractional_alpha(rgba):
+    return np.any((rgba[..., 3] != 0) & (rgba[..., 3] != 255))
+
+
+def height_values(data, shape, name):
+    """Read linear grayscale, retaining precision for single-channel 16-bit PNGs."""
+    with Image.open(BytesIO(data)) as image:
+        if image.format != 'PNG':
+            raise ValueError(f'Height map must be a PNG: {name}')
+        if image.size != (shape[1], shape[0]):
+            raise ValueError(f'Height-map dimensions differ from diffuse: {name}')
+        if data[24] == 16:
+            # Pillow narrows 16-bit multichannel PNGs on read. Require a
+            # single-channel file to keep all sixteen height bits.
+            if data[25] != 0:
+                raise ValueError(f'16-bit height map must be single-channel grayscale: {name}')
+            return np.asarray(image, dtype=np.float32) / 65535
+        pixels = np.asarray(image.convert('RGB'))
+        gray = pixels[..., 0]
+        if not (np.array_equal(gray, pixels[..., 1]) and np.array_equal(gray, pixels[..., 2])):
+            raise ValueError(f'Height map must be grayscale: {name}')
+        return gray.astype(np.float32) / 255
+
+
 def frame_size(size, metadata):
     """Match vanilla animation frame defaults; static rectangles stay rectangles."""
     width, height = size
@@ -65,7 +90,7 @@ def frame_size(size, metadata):
     return fw, fh
 
 
-def generated_slopes(rgba, metadata=None, strength=DEFAULT_STRENGTH):
+def generated_slopes(rgba, metadata=None, strength=DEFAULT_STRENGTH, *, heights=None):
     """Small height gradients, isolated per animation frame and alpha island."""
     if not np.isfinite(strength) or strength < 0:
         raise ValueError('Normal strength must be finite and nonnegative')
@@ -75,15 +100,18 @@ def generated_slopes(rgba, metadata=None, strength=DEFAULT_STRENGTH):
     for y in range(0, height, fh):
         for x in range(0, width, fw):
             frame = rgba[y:y + fh, x:x + fw]
-            luminance = (frame[..., :3].astype(np.float32) / 255) @ np.array(
-                [0.2126, 0.7152, 0.0722], dtype=np.float32)
+            if heights is None:
+                relief = (frame[..., :3].astype(np.float32) / 255) @ np.array(
+                    [0.2126, 0.7152, 0.0722], dtype=np.float32)
+            else:
+                relief = heights[y:y + fh, x:x + fw]
             occupied = frame[..., 3] > 0
-            values = np.pad(luminance, 1, mode='edge')
+            values = np.pad(relief, 1, mode='edge')
             coverage = np.pad(occupied, 1, mode='edge')
-            left = np.where(coverage[1:-1, :-2], values[1:-1, :-2], luminance)
-            right = np.where(coverage[1:-1, 2:], values[1:-1, 2:], luminance)
-            up = np.where(coverage[:-2, 1:-1], values[:-2, 1:-1], luminance)
-            down = np.where(coverage[2:, 1:-1], values[2:, 1:-1], luminance)
+            left = np.where(coverage[1:-1, :-2], values[1:-1, :-2], relief)
+            right = np.where(coverage[1:-1, 2:], values[1:-1, 2:], relief)
+            up = np.where(coverage[:-2, 1:-1], values[:-2, 1:-1], relief)
+            down = np.where(coverage[2:, 1:-1], values[2:, 1:-1], relief)
             # OpenGL normal Y points up, opposite to image row coordinates.
             slopes[y:y + fh, x:x + fw, 0] = (left - right) * (strength * 0.5)
             slopes[y:y + fh, x:x + fw, 1] = (down - up) * (strength * 0.5)
@@ -105,7 +133,7 @@ def encode_texture(rgba, slopes):
     """Replicate RGB 4x4; each 2x2 quadrant's one alpha hole carries two bits."""
     if rgba.ndim != 3 or rgba.shape[2] != 4 or slopes.shape != (*rgba.shape[:2], 2):
         raise ValueError('Expected RGBA image and matching XY slope array')
-    if np.any((rgba[..., 3] != 0) & (rgba[..., 3] != 255)):
+    if has_fractional_alpha(rgba):
         raise ValueError('Fractional alpha must remain unencoded')
     if not np.all(np.isfinite(slopes)):
         raise ValueError('Non-finite normal slope')
@@ -314,6 +342,7 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
     prior_manifest = json.loads(prior_path.read_text(encoding='utf-8')) if prior_path.is_file() else {}
     prior_owned = previous_owned_files(output, prior_manifest)
     archive = ZipFile(source) if source.is_file() else None
+    vanilla_archive = None
     try:
         names = sorted(n for n in archive.namelist() if not n.endswith('/')) if archive else sorted(
             p.relative_to(source).as_posix() for p in source.rglob('*') if p.is_file())
@@ -322,29 +351,78 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
             if path.is_absolute() or '..' in path.parts or '\\' in name or ':' in name:
                 raise ValueError(f'Unsafe resource path: {name!r}')
         name_set = set(names)
-        read = archive.read if archive else lambda name: (source / name).read_bytes()
+        read_source = archive.read if archive else lambda name: (source / name).read_bytes()
+        inherited = set()
+
+        def read(name):
+            return vanilla_archive.read(name) if name in inherited else read_source(name)
+
         if not vanilla and 'assets/chroma/normal_maps.json' in name_set:
             previous = json.loads(read('assets/chroma/normal_maps.json'))
             if previous.get('format') == FORMAT:
                 raise ValueError('Pack already contains encoded normal maps; convert the original source pack')
+        height_maps = {name.removesuffix(HEIGHT_SUFFIX) + '.png': name for name in names
+                       if not vanilla and name.startswith('assets/') and '/textures/' in name
+                       and name.endswith(HEIGHT_SUFFIX)}
+        missing = sorted(height_maps.keys() - name_set)
+        for name in missing:
+            if not is_vanilla_material(name):
+                raise ValueError(f'No source diffuse for height map {height_maps[name]}; add {name}')
+        if missing:
+            if not Path(client_jar).is_file():
+                raise ValueError(f'Height map {height_maps[missing[0]]} needs its diffuse texture '
+                                 f'or the Minecraft client JAR via --client-jar: {client_jar}')
+            vanilla_archive = ZipFile(client_jar)
+            available = set(vanilla_archive.namelist())
+            for name in missing:
+                if name not in available:
+                    raise ValueError(f'No diffuse for height map {height_maps[name]} in the Minecraft client JAR; '
+                                     f'add {name} to the source pack')
+                inherited.add(name)
+                metadata = name + '.mcmeta'
+                if metadata in available and metadata not in name_set:
+                    inherited.add(metadata)
+        name_set.update(inherited)
         textures = []
-        for name in names:
+        for name in sorted(name_set):
             path = PurePosixPath(name)
             if not name.startswith('assets/') or '/textures/' not in name or path.suffix != '.png':
                 continue
-            if path.stem.endswith(('_n', '_s', '_e')):
+            if path.stem.endswith(('_n', '_s', '_e', '_h')):
                 continue
             authored = str(path.with_name(path.stem + '_n.png'))
             if (is_vanilla_material(name) if vanilla else
-                    '/textures/block/' in name or authored in name_set):
+                    '/textures/block/' in name or authored in name_set or name in height_maps):
                 textures.append((name, authored if authored in name_set else None))
         if not textures and (vanilla or not prior_owned):
-            raise ValueError('Source contains no block textures or textures with *_n.png maps')
+            raise ValueError('Source contains no block textures or textures with *_n.png or *_h.png maps')
+        # Validate used height maps before touching any files in an existing
+        # output. An invalid sidecar must not replace the previous encoded art.
+        height_fields = {}
+        authored_heights = {}
+        for name, normal_name in textures:
+            if normal_name or name not in height_maps:
+                continue
+            rgba = image_rgba(read(name))
+            if has_fractional_alpha(rgba):
+                continue
+            height_name = height_maps[name]
+            height_data = read(height_name)
+            height_fields[name] = height_values(height_data, rgba.shape[:2], height_name)
+            meta_name = name + '.mcmeta'
+            metadata = json.loads(read(meta_name)) if meta_name in name_set else {}
+            frame_size((rgba.shape[1], rgba.shape[0]), metadata)
+            authored_heights[height_name] = sha256(height_data).hexdigest()
         output.mkdir(parents=True, exist_ok=True)
         owned = {}
         if not vanilla:
+            # Unused block PNGs can still enter the atlas through a directory
+            # source. Height maps and their metadata are build inputs only.
+            height_inputs = set(height_maps.values())
+            height_inputs.update(name + '.mcmeta' for name in height_maps.values())
             for name in names:
-                write_output(output, name, read(name), owned)
+                if name not in height_inputs:
+                    write_output(output, name, read(name), owned)
         manifest = {'format': FORMAT, 'height_strength': strength,
                     'materials': {}, 'authored_normals': {}, 'skipped': {}}
         for name, normal_name in textures:
@@ -352,7 +430,7 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
             rgba = image_rgba(data)
             meta_name = name + '.mcmeta'
             metadata = json.loads(read(meta_name)) if meta_name in name_set else {}
-            if np.any((rgba[..., 3] != 0) & (rgba[..., 3] != 255)):
+            if has_fractional_alpha(rgba):
                 write_output(output, name, data, owned)
                 if meta_name in name_set:
                     write_output(output, meta_name, read(meta_name), owned)
@@ -366,7 +444,7 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
                 slopes = authored_slopes(normals)
                 manifest['authored_normals'][normal_name] = sha256(normal_data).hexdigest()
             else:
-                slopes = generated_slopes(rgba, metadata, strength)
+                slopes = generated_slopes(rgba, metadata, strength, heights=height_fields.pop(name, None))
             buffer = BytesIO()
             Image.fromarray(encode_texture(rgba, slopes)).save(buffer, format='PNG')
             write_output(output, name, buffer.getvalue(), owned)
@@ -381,6 +459,8 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
             item_materials.update(manifest['skipped'])
         manifest['generated_items_original_textures'] = protect_generated_items(
             name_set, read, item_materials, output, owned, vanilla=vanilla, client_jar=client_jar)
+        if authored_heights:
+            manifest['authored_heights'] = authored_heights
         owned.pop('assets/chroma/normal_maps.json', None)  # A manifest cannot hash itself.
         removed = remove_obsolete_outputs(output, prior_owned, owned)
         manifest['owned_files'] = dict(sorted(owned.items()))
@@ -388,6 +468,7 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
         manifest_path.parent.mkdir(parents=True, exist_ok=True)
         manifest_path.write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         return {'converted': len(manifest['materials']), 'authored': len(manifest['authored_normals']),
+                'authored_heights': len(authored_heights),
                 'unchanged_translucent': len(manifest['skipped']),
                 'protected_generated_items': len(manifest['generated_items_original_textures']),
                 'removed_obsolete_files': removed,
@@ -395,6 +476,8 @@ def convert_pack(source, output, *, vanilla=False, strength=DEFAULT_STRENGTH, cl
     finally:
         if archive:
             archive.close()
+        if vanilla_archive:
+            vanilla_archive.close()
 
 
 def main():
@@ -402,10 +485,11 @@ def main():
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--source', type=Path, help='Custom resource-pack directory or ZIP')
     source.add_argument('--vanilla', action='store_true', help='Use installed vanilla block textures')
-    parser.add_argument('--client-jar', type=Path, default=CLIENT_JAR)
+    parser.add_argument('--client-jar', type=Path, default=CLIENT_JAR,
+                        help='Minecraft client JAR for --vanilla or height-only overrides')
     parser.add_argument('--output', type=Path, required=True, help='Output pack directory')
     parser.add_argument('--strength', type=float, default=DEFAULT_STRENGTH,
-                        help='Generated height-gradient strength; authored maps are unchanged')
+                        help='Height-gradient strength for diffuse and *_h.png; *_n.png is unchanged')
     args = parser.parse_args()
     result = convert_pack(args.client_jar if args.vanilla else args.source, args.output,
                           vanilla=args.vanilla, strength=args.strength, client_jar=args.client_jar)
