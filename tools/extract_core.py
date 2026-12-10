@@ -357,11 +357,13 @@ def write_screen_overlay(jar: ZipFile, output: Path) -> None:
 
 
 TRANSPARENT_DEPTH_BRANCH = """#if !CHROMA_STATIC_WORLD && CHROMA_TRANSPARENT_DEPTH_MASK
-    // OIT has already resolved native visibility and premultiplied color.
-    // Its nearest translucent depth is not opaque world geometry. Preserve
-    // color/coverage and mark this pixel unknown to Dynamic's depth consumer.
-    // Fully transparent holes were discarded above, retaining background depth.
-    gl_FragDepth = 1.0;
+    // Player skins use OIT even at opaque texels. Native depth bounds carry
+    // both the nearest fragment (B) and the nearest opaque fragment (A).
+    // Restore world depth only when the front fragment itself is opaque.
+    float closestOpaqueDepth = subpassLoad(DepthBoundsSampler).a;
+    bool opaqueFront = coverage >= 1.0 && closestBoundDeviceDepth > 0.000001
+        && closestBoundDeviceDepth < 0.999999 && closestBoundDeviceDepth == closestOpaqueDepth;
+    gl_FragDepth = opaqueFront ? closestBoundDeviceDepth : 1.0;
     #else
     gl_FragDepth = closestBoundDeviceDepth;
     #endif"""
