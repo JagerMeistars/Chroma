@@ -5,9 +5,12 @@ from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
 from PIL import Image
-from height_atlas import build_table, height_metadata, PackStack, sprite_pairs, CELL, MULTIPLE, TABLE_SPRITE
+from build import bundle_height_pack
+from height_atlas import (build_table, height_metadata, PackStack, sprite_pairs,
+                          CELL, MULTIPLE, TABLE_INCLUDE, TABLE_PNG, TABLE_SPRITE)
 
 
 def lookup_table(table, point):
@@ -85,6 +88,32 @@ class HeightAtlasTest(unittest.TestCase):
             Image.new('RGB', (16, 32), 'red').save(sidecar)
             with self.assertRaisesRegex(ValueError, 'grayscale'):
                 height_metadata(source, source.height_inputs())
+
+    def test_bundle_preserves_source_pngs_without_overriding_diffuse(self):
+        with TemporaryDirectory() as temp:
+            base, heights, lookup, output = (Path(temp) / (name + '.zip')
+                                              for name in ('base', 'heights', 'lookup', 'full'))
+            with ZipFile(base, 'w') as archive:
+                archive.writestr('pack.mcmeta', '{"pack":{"description":"Base","pack_format":104}}')
+                archive.writestr(TABLE_INCLUDE, '#define CHROMA_HEIGHT_ATLAS_AVAILABLE 0')
+            height_name = 'assets/minecraft/textures/block/stone_h.png'
+            with ZipFile(heights, 'w') as archive:
+                archive.writestr(height_name, b'raw height')
+            data = b'#define CHROMA_HEIGHT_ATLAS_AVAILABLE 1'
+            with ZipFile(lookup, 'w') as archive:
+                archive.writestr(TABLE_INCLUDE, data)
+                archive.writestr(TABLE_PNG, b'lookup')
+            bundle_height_pack(base, heights, lookup, output)
+            with ZipFile(output) as archive:
+                self.assertEqual(archive.read(TABLE_INCLUDE), data)
+                self.assertEqual(archive.read(height_name), b'raw height')
+                self.assertEqual(json.loads(archive.read('pack.mcmeta'))['pack']['pack_format'], 104)
+            good = output.read_bytes()
+            with ZipFile(heights, 'a') as archive:
+                archive.writestr(height_name.replace('_h.png', '.png'), b'diffuse')
+            with self.assertRaisesRegex(ValueError, 'diffuse'):
+                bundle_height_pack(base, heights, lookup, output)
+            self.assertEqual(output.read_bytes(), good)
 
 
 if __name__ == '__main__':

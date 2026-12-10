@@ -14,6 +14,7 @@
 #include <chroma:shadow_filter.glsl>
 #include <chroma:normal_encoding.glsl>
 #include <chroma:light_bounds.glsl>
+#include <chroma:first_person_depth.glsl>
 uniform sampler2D LightBoundsSampler;
 
 uniform sampler2D InSampler;
@@ -39,6 +40,61 @@ layout(location = 0) out vec4 fragColor;
 
 vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+vec3 chromaLitColor(vec3 albedo, vec3 radiance, float reachLum) {
+    float radLum = dot(radiance, vec3(0.2125, 0.7154, 0.0721));
+    if (radLum <= 1e-4) return albedo;
+    vec3 hueDir = radiance / radLum;
+    float reach = smoothstep(0.0, LOOK_FULL_LUM, reachLum);
+    vec3 color = albedo * (1.0 + hueDir * LOOK_CORE);
+#if ENABLE_ACES
+    vec3 perCh = aces(color);
+    float lumIn = dot(color, vec3(0.2125, 0.7154, 0.0721));
+    float lumOut = aces(vec3(lumIn)).r;
+    vec3 hue = color * (lumOut / max(lumIn, 1e-4));
+    color = mix(perCh, hue, TONE_SAT);
+#endif
+    return mix(albedo, color, reach);
+}
+
+vec3 chromaFirstPersonColor(vec3 albedo, vec2 uv, ivec2 frameSize, float depthTag) {
+    // The hand uses a separate projection, around 70 degrees in ordinary
+    // first-person view. Approximate a small eye-space receiver instead of
+    // treating quantized HUD depth as terrain depth or tracing terrain shadows.
+    float eyeDepth = chromaFirstPersonEyeDepth(depthTag);
+    float aspect = float(frameSize.x) / float(max(frameSize.y, 1));
+    vec2 eyeOffset = (uv * 2.0 - 1.0) * vec2(aspect, 1.0) * (0.7002075 * eyeDepth);
+    vec3 receiver = vec3(eyeOffset, -eyeDepth);
+    vec3 towardEye = normalize(-receiver);
+    vec3 radiance = vec3(0.0);
+    float reachLum = 0.0;
+    int lamps = min(int(chromaMdBits(MatDecSampler, 42)), CHROMA_LAMPS);
+    for (int k = 0; k < lamps; ++k) {
+        vec3 toLight = chromaMdLampEyeOf(MatDecSampler, k) - receiver;
+        float distanceToLight = length(toLight);
+        float radius = max(chromaMdLampRadiusOf(MatDecSampler, k) * RADIUS_GAIN, 0.001);
+        if (distanceToLight >= radius) continue;
+        vec3 direction = toLight / max(distanceToLight, 0.0001);
+        float falloff = 1.0 - smoothstep(FALLOFF_CORE, 1.0, distanceToLight / radius);
+        int shape = chromaMdLampShapeOf(MatDecSampler, k);
+        if (shape >= 1 && shape <= 3) {
+            float inner = SPOT_COS_INNER, outer = SPOT_COS_OUTER;
+            if (shape == 1) { inner = SPOT_NARROW_COS_INNER; outer = SPOT_NARROW_COS_OUTER; }
+            if (shape == 3) { inner = SPOT_WIDE_COS_INNER; outer = SPOT_WIDE_COS_OUTER; }
+            vec3 axis = normalize(chromaMdLampFacingOf(MatDecSampler, k));
+            falloff *= smoothstep(outer, inner, dot(direction, axis));
+        } else if (shape == 4) {
+            falloff *= smoothstep(0.0, DOME_EDGE, dot(-direction, cameraDown));
+        }
+        float response = 0.5 + 0.5 * max(dot(towardEye, direction), 0.0);
+        float scale = LIGHT_STRENGTH * response * falloff
+                    * max(chromaMdRenderIntensity(MatDecSampler, k) * INTENSITY_GAIN, 0.0);
+        vec3 lampColor = texelFetch(ColorSampler, ivec2(k, 0), 0).rgb;
+        radiance += lampColor * scale;
+        reachLum += min(dot(lampColor, vec3(0.2125, 0.7154, 0.0721)) * scale, LOOK_FULL_LUM);
+    }
+    return chromaLitColor(albedo, radiance, reachLum);
 }
 
 vec3 reconstructEyePosAt(vec2 uv, float d, mat4 invProj) {
@@ -79,6 +135,13 @@ void main() {
         suv.y = (float(cleanY) + 0.5) / float(frameSize.y);
     }
     float d = chromaDepth(suv);
+    if (d >= 0.999999) {
+        // Exactly 1.0 still covers non-world pixels that must remain unlit.
+        vec3 overlayColor = cameraValid != 0 && chromaFirstPersonDepth(d)
+            ? chromaFirstPersonColor(albedo, suv, frameSize, d) : albedo;
+        fragColor = vec4(overlayColor, 1.0);
+        return;
+    }
 #if !CHROMA_STATIC_WORLD && CHROMA_PARTICLE_DEPTH_MASK
     // Opaque particles keep their native colour/depth test and carry alpha=0
     // as an observed-geometry exclusion tag. OIT particles use the depth tag.
@@ -87,12 +150,6 @@ void main() {
         return;
     }
 #endif
-    // The hand/3D-HUD integration hook marks only covered pixels. Preserve their
-    // vanilla color instead of interpreting their different projection as world.
-    if (d >= 0.999999) {
-        fragColor = vec4(albedo, 1.0);
-        return;
-    }
     bool isSky = d <= 0.000001;
     if (cameraValid == 0) {
         fragColor = vec4(albedo, 1.0);
@@ -233,23 +290,7 @@ void main() {
         reachLum += min(unshadowedLum, LOOK_FULL_LUM) * visibility;
     }
 
-    float radLum = dot(radiance, vec3(0.2125, 0.7154, 0.0721));
-    vec3 outc = albedo;
-    float reach = 0.0;
-    if (radLum > 1e-4) {
-        vec3 hueDir = radiance / radLum;
-        float env = smoothstep(0.0, LOOK_FULL_LUM, reachLum);
-        outc = albedo * (1.0 + hueDir * LOOK_CORE);
-#if ENABLE_ACES
-        vec3 perCh = aces(outc);
-        float lumIn = dot(outc, vec3(0.2125, 0.7154, 0.0721));
-        float lumOut = aces(vec3(lumIn)).r;
-        vec3 hue = outc * (lumOut / max(lumIn, 1e-4));
-        outc = mix(perCh, hue, TONE_SAT);
-#endif
-        reach = env;
-    }
-    outc = mix(albedo, outc, reach);
+    vec3 outc = chromaLitColor(albedo, radiance, reachLum);
     // Local emission is independent of surface lighting and never darkens it.
     outc += max(vec3(1.0) - outc, vec3(0.0)) * (vec3(1.0) - exp(-glowRadiance));
     fragColor = vec4(outc, 1.0);

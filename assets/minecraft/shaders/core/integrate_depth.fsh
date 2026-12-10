@@ -1,5 +1,6 @@
 #version 330
 #extension GL_ARB_separate_shader_objects : require
+#include <chroma:first_person_depth.glsl>
 
 uniform sampler2D InSampler;
 
@@ -12,9 +13,7 @@ void main() {
         discard;
     }
 
-    // Minecraft integrates the separate hand/3D-HUD depth after all world
-    // geometry and before end_of_frame. Mark only its actual covered pixels;
-    // Chroma preserves their vanilla color and never learns them as world voxels.
-    // GUI rendering clears depth afterwards. Empty HUD pixels keep world depth.
-    gl_FragDepth = 1.0;
+    // Keep all covered 3D overlays outside world evidence while retaining a
+    // coarse distance for first-person illumination. Empty pixels keep world depth.
+    gl_FragDepth = chromaIntegrateFirstPersonDepth(depth);
 }

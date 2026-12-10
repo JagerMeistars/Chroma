@@ -94,6 +94,8 @@ For more FPS, try `CHROMA_SHADOW_QUALITY 1` or turn shadows off with `CHROMA_SHA
 
 Separate `*_h.png` sprites in the block atlas control relief under Chroma lamps. Blocks and models use their original textures for color and coverage. Geometry determines silhouettes and shadows. Relief applies to opaque and cutout faces.
 
+Lamp color and falloff also affect first-person hands and items. Their lighting uses an approximate view-space position. World shadows use level geometry.
+
 1. Create a resource pack with `assets/minecraft/textures/block/stone_h.png` for vanilla stone. Use a grayscale PNG at the same size as the color texture. White raises the surface and black lowers it. For animated textures, paint relief across the entire sprite sheet.
 2. Run the generator from the extracted Chroma folder. It uses Python with Pillow, Minecraft 26.4 installed in Prism Launcher, and the official Minecraft version JSON. List your active packs using `--pack` from lowest to highest priority, including Chroma and the height map pack.
 
@@ -107,6 +109,17 @@ python tools/height_atlas.py --client-jar minecraft-26.4-client.jar --client-met
 Match the game's mipmap setting with `--mip`. With anisotropic filtering enabled, pass `maxAnisotropyBit` from `options.txt` with `--anisotropy-bit`. Use 0 for other filters. Rebuild the table and reload resources after changing the selected packs, filtering settings, or texture dimensions. Pass `--prism` if Prism Launcher is installed in another directory.
 
 The shader estimates slope from neighboring height texels. Surfaces without `*_h.png` use their geometric normals. Adjust relief with `CHROMA_NORMAL_STRENGTH` or switch it off with `CHROMA_NORMAL_MAPS 0`.
+
+### Bundled vanilla set
+
+`Chroma-26.4-full-height.zip` contains Chroma, 1,236 generated vanilla block height maps, and their shared atlas lookup. Enable this archive on a Vulkan profile with mipmap level 4 and anisotropic filtering off. The lookup is calibrated for a profile with only this resource pack enabled.
+
+The height maps use local brightness changes in the original textures. Generation preserves cutouts and animation frame layouts. Empty, uniform, and partially transparent sprites are skipped. Rebuild from the source checkout with:
+
+```shell
+python -m pip install numpy Pillow
+python tools/build.py --vanilla-heights --client-jar minecraft-26.4-client.jar --client-metadata minecraft-26.4.json
+```
 
 ## Optional flashlight
 
