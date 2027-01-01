@@ -9,11 +9,91 @@ layout(location = 1) flat in int cameraValid;
 layout(location = 6) flat in mat4 cameraProj;
 layout(location = 0) out vec4 fragColor;
 
+#include <chroma:auto_read.glsl>
+uniform sampler2D InDepthSampler;
+uniform sampler2D CatalogSampler;
+layout(location = 2) flat in mat4 cameraInvProj;
+layout(location = 11) flat in int autoLastAddress;
+layout(location = 15) flat in vec3 cameraRayOrigin;
+vec3 reconstructEyePosAt(vec2 uv, float d, mat4 invProj) {
+    // Minecraft 26.4.1 uses reversed depth with zero-to-one clip coordinates.
+    float ndcZ = d;
+    vec4 clip = vec4(uv * 2.0 - 1.0, ndcZ, 1.0);
+    vec4 eye  = invProj * clip;
+    return eye.xyz / eye.w;
+}
+
+int chromaSceneCleanY(ivec2 ipx, ivec2 frameSize) {
+    if (ipx.y < frameSize.y - 4 - 3*(autoLastAddress/chromaAutoColumns(frameSize))) return -1;
+    int cleanY = -1;
+    if (chromaAutoHeaderPixel(ipx, frameSize)) cleanY = frameSize.y - 2;
+    else {
+        int address = chromaRawAddressAtPixel(ipx, frameSize);
+        if (address >= 0 && address <= autoLastAddress && chromaCatalogHas(CatalogSampler, address))
+            cleanY = chromaAutoOrigin(address, frameSize).y - 1;
+    }
+    return cleanY;
+}
+
+float chromaGlowFactor(vec3 light,float lightRadius) {
+#if CHROMA_GLOW_ENABLED
+    float radius=min(lightRadius,max(0.0,CHROMA_GLOW_RADIUS));
+    if (radius<=0.0)return 0.0;
+    vec3 relativeLight=light-cameraRayOrigin;
+    float cameraDistance=length(relativeLight);
+    float cameraFade=smoothstep(radius,radius*2.0,cameraDistance);
+    if(cameraFade<=0.0)return 0.0;
+    // Checking only each halo pixel would leave glow around a wall edge even
+    // when the source itself is hidden. Require a visible source centre too.
+    vec4 clip = cameraProj * vec4(light, 1.0);
+    if (clip.w <= 0.0001) return 0.0;
+    vec2 centreUV = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(lessThan(centreUV, vec2(0.0))) || any(greaterThanEqual(centreUV, vec2(1.0)))) return 0.0;
+    ivec2 size = textureSize(InDepthSampler, 0);
+    // Offscreen centre occlusion is unknown; fade at the border before culling.
+    vec2 edgePixels = min(centreUV, vec2(1.0) - centreUV) * vec2(size);
+    float edgeFade = smoothstep(0.0, 4.0, min(edgePixels.x, edgePixels.y));
+    ivec2 pixel = ivec2(centreUV * vec2(size));
+    int cleanY = chromaSceneCleanY(pixel, size);
+    if (cleanY >= 0) pixel.y = cleanY;
+    float depth = texelFetch(InDepthSampler, pixel, 0).r;
+    // HUD/translucency uses this sentinel: its opaque background depth is lost.
+    // Fail closed instead of drawing glow through an unknown wall.
+    if (depth >= 0.999999) return 0.0;
+    if (depth > 0.000001) {
+        vec2 sampleUV = (vec2(pixel) + 0.5) / vec2(size);
+        vec3 occluder = reconstructEyePosAt(sampleUV, depth, cameraInvProj);
+        float occluderDistance = dot(occluder - cameraRayOrigin, relativeLight / cameraDistance);
+        if (occluderDistance + 0.002 < cameraDistance) return 0.0;
+    }
+    return max(0.0,CHROMA_GLOW_STRENGTH)*cameraFade*edgeFade;
+#else
+    return 0.0;
+#endif
+}
+layout(location = 12) flat in mat3 cameraInvRot;
 void main() {
     fragColor = vec4(0.0);
     int k = int(gl_FragCoord.x);
     if (cameraValid == 0 || k >= CHROMA_LAMPS || !chromaMdLampOn(MatDecSampler, k)) return;
     float radius = max(chromaMdLampRadiusOf(MatDecSampler, k) * CHROMA_RADIUS_GAIN, 0.001);
+    if(gl_FragCoord.y>=2.0) {
+        int shape=chromaMdLampShapeOf(MatDecSampler,k);
+        if(shape>=1 && shape<=3) {
+            vec3 axis=-normalize(cameraInvRot*chromaMdLampFacingOf(MatDecSampler,k));
+            float outer=shape==1?SPOT_NARROW_COS_OUTER:(shape==2?SPOT_COS_OUTER:SPOT_WIDE_COS_OUTER);
+            // Pad beyond the actual cone to cover both octahedral neighbours,
+            // the whole disk of the penumbra filter and byte rounding.
+            float footprint=acos(clamp(outer,-1.0,1.0))+0.20+atan(clamp(2.0*CHROMA_LITE_RADIUS,0.0,1.0));
+            if(footprint<3.1)fragColor=vec4(axis,cos(footprint))*0.5+0.5;
+        }
+        return;
+    }
+    if(gl_FragCoord.y>=1.0) {
+        float factor=chromaGlowFactor(chromaMdLampEyeOf(MatDecSampler,k),radius);
+        fragColor=unpackUnorm4x8(floatBitsToUint(factor));
+        return;
+    }
 #if CHROMA_SHADOW_PIXELATE
     radius += 1.25 / float(max(CHROMA_SHADOW_PIXELS_PER_BLOCK, 1));
 #endif

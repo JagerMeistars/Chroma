@@ -14,7 +14,7 @@ float chromaEncodeMaterialNormal(vec3 n, vec3 detail) {
     vec3 local = transpose(chromaNormalBasis(n)) * detail;
     vec2 slope = clamp(local.xy / max(local.z, 0.05), vec2(-1.0), vec2(1.0));
     ivec2 q = ivec2(floor(slope * 7.0 + 7.5));
-    // 0 and 1 are existing particle/entity tags; 255 is an ordinary surface.
+    // Codes 2..226 reserve 0 for particles, 254 for models and 255 for plain surfaces.
     return float(2 + q.x + 15 * q.y) / 255.0;
 }
 

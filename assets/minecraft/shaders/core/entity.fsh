@@ -9,8 +9,6 @@
 #include <minecraft:dynamictransforms.glsl>
 #include <minecraft:oit.glsl>
 
-#include <chroma:normal_material.glsl>
-
 uniform sampler2D Sampler0;
 
 #ifdef DISSOLVE
@@ -62,14 +60,13 @@ vec4 calculateFinalColor(vec4 color) {
     color.rgb += glintColor.rgb * glintColor.rgb;
     #endif
 
+    color = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+
     #ifdef OIT_ACCUMULATE
     color = sampleColorForAccumulation(color);
-    vec4 fogColor = vec4(FogColor.rgb * color.a, FogColor.a);
-    #else
-    vec4 fogColor = FogColor;
     #endif
 
-    return apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, fogColor);
+    return color;
 }
 
 
@@ -80,9 +77,7 @@ layout(location = 10) in vec4 chromaEye;
 layout(location = 11) flat in vec4 chromaColor;
 layout(location = 12) flat in int chromaShape;
 layout(location = 13) flat in vec3 chromaFacing;
-layout(location = 14) flat in ivec3 chromaSlotPhase;
-#define chromaSlot chromaSlotPhase.x
-#define chromaMaterialPhase chromaSlotPhase.yz
+layout(location = 14) flat in int chromaSlot;
 
 // Every marker writes the same current-camera header at the near plane.
 // Scan the whole packet surface: draw order cannot select a source-address bound.
@@ -140,8 +135,6 @@ vec4 chromaMarkerColor() {
     return chromaAutoEncode(words[local.x + local.y * 4]);
 }
 
-layout(location = 15) in vec3 chromaMaterialEye;
-
 void main() {
 
     if (chromaMarker > 0.5) {
@@ -158,8 +151,7 @@ void main() {
     // First-person items can clear scene depth before end_of_frame reads data.
     if (chromaReservedPixel()) discard;
 
-    ChromaMaterial chromaMaterial = chromaSampleMaterial(Sampler0, texCoord0, texture(Sampler0, texCoord0), chromaMaterialPhase);
-    vec4 color = chromaMaterial.color;
+    vec4 color = texture(Sampler0, texCoord0);
 
     #ifdef OIT_ADDITIVE
     color.a = min(0.99, color.a);
@@ -196,23 +188,11 @@ void main() {
     #else
     fragColor = calculateFinalColor(color);
 
-    #if CHROMA_STATIC_WORLD || CHROMA_ENTITY_SHADOWS == 1 || !CHROMA_TRANSPARENT_DEPTH_MASK
-
-    #if !defined(OIT)
-    // Item/entity cutout and blended pipelines can share shader defines.
-    // Leave native materials and fractional coverage untouched; only fully
-    // covered prepared texels may carry a material normal here.
-    if (ProjMat[2][3] != 0.0 && chromaMaterial.mapped && fragColor.a >= 254.5 / 255.0)
-        fragColor.a = chromaMaterialAlpha(chromaMaterial,
-            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat)));
-    #endif
-    #endif
-
     #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS != 1 && CHROMA_TRANSPARENT_DEPTH_MASK && !defined(OIT)
-    // Mode 0/2 excludes covered entity surfaces from caster acquisition.
-    // Fractional coverage still belongs to native blending, including fades.
-    if (fragColor.a >= 254.5 / 255.0)
-        fragColor.a = 1.0 / 255.0;
+    // Keep visible perspective models out of the persistent block cache.
+    // Mode 3 uses this tag for the live caster and receiver pass instead.
+    if (ProjMat[2][3] != 0.0 && fragColor.a >= 254.5 / 255.0)
+        fragColor.a = CHROMA_MODEL_ALPHA;
     #endif
     #endif
 }

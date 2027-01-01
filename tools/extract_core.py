@@ -1,4 +1,4 @@
-"""Rebuild Chroma core hooks from exact Minecraft 26.3 vanilla shaders.
+"""Rebuild Chroma core hooks from exact Minecraft 26.4.1 vanilla shaders.
 
 Generated files retain GLSL 330 and vanilla branches. Material hooks decode
 texture normal maps before native cutout/lighting, leaving post shaders intact.
@@ -15,9 +15,7 @@ layout(location = 10) {direction} vec4 chromaEye;
 layout(location = 11) flat {direction} vec4 chromaColor;
 layout(location = 12) flat {direction} int chromaShape;
 layout(location = 13) flat {direction} vec3 chromaFacing;
-layout(location = 14) flat {direction} ivec3 chromaSlotPhase;
-#define chromaSlot chromaSlotPhase.x
-#define chromaMaterialPhase chromaSlotPhase.yz
+layout(location = 14) flat {direction} int chromaSlot;
 """
 
 VERTEX_HELPER = """
@@ -191,95 +189,107 @@ SCREEN_OVERLAY_FRAGMENT_BRANCH = """
 
 ENTITY_CASTER_BRANCH = """
     #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS != 1 && CHROMA_TRANSPARENT_DEPTH_MASK && !defined(OIT)
-    // Improved Transparency ON routes blended entities through OIT. Only the
-    // remaining opaque/cutout draw may use unused framebuffer alpha metadata.
-    // Preserve native cutout, RGB, depth and all marker packets above. Mode 0/2
-    // excludes this entity-shader group from persistent caster acquisition;
-    // nonzero metadata still lets these surfaces receive Chroma lighting.
-    fragColor.a = 1.0 / 255.0;
+    // Keep visible perspective models out of the persistent block cache.
+    // Mode 3 uses this tag for the live caster and receiver pass instead.
+    if (ProjMat[2][3] != 0.0 && fragColor.a >= 254.5 / 255.0)
+        fragColor.a = CHROMA_MODEL_ALPHA;
+    #endif
+"""
+
+ITEM_CASTER_BRANCH = """    #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS == 3 && CHROMA_TRANSPARENT_DEPTH_MASK && !defined(OIT)
+    // Track perspective, opaque dropped items and item displays every frame.
+    // Keep the original alpha in orthographic GUIs and at fractional coverage.
+    if (ProjMat[2][3] != 0.0 && fragColor.a >= 254.5 / 255.0)
+        fragColor.a = CHROMA_MODEL_ALPHA;
     #endif
 """
 
 
-MATERIAL_INCLUDE = '#include <chroma:normal_material.glsl>\n'
-MATERIAL_BRANCH = """
+WORLD_MATERIAL_BRANCH = """
     #if !defined(OIT)
-    // The opaque framebuffer alpha carries only a material normal. RGB, depth,
-    // vanilla lighting and cutout coverage have already been resolved above.
-    // Improved Transparency routes blended world draws through OIT. Native
-    // cutout alpha after the discard is coverage, not an additional data code.
+    // Only solid/cutout pipelines have spare framebuffer alpha for normals.
+    // Native translucent terrain/block passes use ALPHA_CUTOUT=0.1 even
+    // without OIT; their alpha must retain the material's real coverage.
+    #ifdef ALPHA_CUTOUT
+    if (ALPHA_CUTOUT >= 0.5)
+    #endif
     if (ProjMat[2][3] != 0.0)
-        fragColor.a = chromaMaterial.mapped ? chromaMaterialAlpha(chromaMaterial,
-            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat))) : 1.0;
+        fragColor.a = {height_alpha};
     #endif
 """
 
+TERRAIN_VERTEX_HEIGHT_REGION = """    ChromaHeightRegion heightRegion = chromaNoHeightRegion();
+#if CHROMA_NORMAL_MAPS && CHROMA_HEIGHT_ATLAS_AVAILABLE && !defined(OIT)
+    // Use a point inside the quad so every corner selects the same sprite,
+    // including stretched UVs and coordinates at an atlas tile boundary.
+    int opposite = vertexBufferOffsets.y + bakedQuadIndex * PER_BAKED_FACE_INCREMENT
+                 + (cornerID ^ 2) * PER_BAKED_FACE_VERTEX_INCREMENT;
+    vec2 oppositeUV = vec2(uintBitsToFloat(texelFetch(vertexBuffer, opposite).w),
+                           uintBitsToFloat(texelFetch(vertexBuffer, opposite + 1).r));
+    heightRegion = chromaHeightRegion(Sampler0, (UV0 + oppositeUV) * 0.5);
+#endif
+    return VertexData(position, color, UV0, UV2, heightRegion);
+"""
 
-def transform_material(shader: str, stage: str, *, terrain: bool = False,
-                       block: bool = False, particle: bool = False,
-                       overlay: bool = False, entity_caster: bool = False) -> str:
-    """Decode texture data in every atlas consumer; only world solids emit it."""
-    location = 5 if terrain else 4 if block else 15
-    phase_location = 6 if terrain else 5 if block else 4 if particle else 2
-    packed_phase = not (terrain or block or particle or overlay)
+
+def transform_material(shader: str, stage: str, *, terrain: bool = False, block: bool = False) -> str:
+    """Add same-atlas height metadata while leaving native diffuse sampling in place."""
+    assert terrain != block
+    location = 5 if terrain else 4
     if stage == 'vsh':
-        varying = '' if particle or overlay else f'layout(location = {location}) out vec3 chromaMaterialEye;\n'
-        if not packed_phase:
-            varying += f'layout(location = {phase_location}) flat out ivec2 chromaMaterialPhase;\n'
-        if 'uniform sampler2D Sampler0;' not in shader:
-            varying += 'uniform sampler2D Sampler0;\n'
-        shader = shader.replace('void main() {', varying + '\nvoid main() {', 1)
-        position = 'pos' if terrain or block else 'Position'
-        anchor = f'    gl_Position = ProjMat * ModelViewMat * vec4({position}, 1.0);\n'
+        varying = f'layout(location = {location}) out vec3 chromaMaterialEye;\n'
+        position = '    chromaMaterialEye = (ModelViewMat * vec4(pos, 1.0)).xyz;\n'
+        if terrain:
+            varying += ('layout(location = 6) flat out ivec4 chromaHeightRect;\n'
+                        'layout(location = 7) flat out ivec2 chromaDiffuseOrigin;\n')
+            anchor = '#include <minecraft:terrainglobals.glsl>\n'
+            assert shader.count(anchor) == 1
+            shader = shader.replace(anchor, anchor + '#include <chroma:height_atlas.glsl>\n')
+            anchor = 'uniform usamplerBuffer TerrainVertexBuffer;\n'
+            assert shader.count(anchor) == 1
+            shader = shader.replace(anchor, anchor + 'uniform sampler2D Sampler0;\n')
+            anchor = '    vec2 UV2;\n'
+            assert shader.count(anchor) == 1
+            shader = shader.replace(anchor, anchor + '    ChromaHeightRegion heightRegion;\n')
+            anchor = '    return VertexData(position, color, UV0, UV2);\n'
+            assert shader.count(anchor) == 1
+            shader = shader.replace(anchor, TERRAIN_VERTEX_HEIGHT_REGION)
+            position += ('    chromaHeightRect = vertexData.heightRegion.height;\n'
+                         '    chromaDiffuseOrigin = vertexData.heightRegion.diffuseOrigin;\n')
+        anchor = 'void main() {'
         assert shader.count(anchor) == 1
-        branch = '' if particle or overlay else f'    chromaMaterialEye = (ModelViewMat * vec4({position}, 1.0)).xyz;\n'
-        branch += '''    // Atlas mip 0/1 padding can shift the sprite off the 4x4 grid.
-    // Native pixel-aligned model UVs retain that phase at every vertex.
-    chromaMaterialPhase = textureSize(Sampler0, 2).x > 0 ? ivec2(0) :
-        (ivec2(round(UV0 * vec2(textureSize(Sampler0, 0)))) & ivec2(3));
-'''
-        return shader.replace(anchor, anchor + branch)
+        shader = shader.replace(anchor, varying + '\n' + anchor)
+        anchor = '    gl_Position = ProjMat * ModelViewMat * vec4(pos, 1.0);\n'
+        assert shader.count(anchor) == 1
+        if terrain:
+            return shader.replace(anchor, anchor + position)
+        return shader.replace(anchor + '\n', anchor + position)
 
     anchor = 'uniform sampler2D Sampler0;\n'
     assert shader.count(anchor) == 1
-    shader = shader.replace(anchor, MATERIAL_INCLUDE + '\n' + anchor)
-    if not packed_phase:
-        shader = shader.replace('void main() {',
-            f'layout(location = {phase_location}) flat in ivec2 chromaMaterialPhase;\n\nvoid main() {{', 1)
-    if not (particle or overlay):
-        varying = f'layout(location = {location}) in vec3 chromaMaterialEye;\n'
-        shader = shader.replace('void main() {', varying + '\nvoid main() {', 1)
-        # Item/entity already import projection for their marker transport.
-        if terrain or block:
-            shader = shader.replace(MATERIAL_INCLUDE,
-                '#include <minecraft:projection.glsl>\n' + MATERIAL_INCLUDE)
+    shader = shader.replace(anchor, '#include <minecraft:projection.glsl>\n'
+                                    '#include <chroma:height_material.glsl>\n\n' + anchor)
+    varying = f'layout(location = {location}) in vec3 chromaMaterialEye;\n'
+    alpha_args = 'transpose(mat3(ModelViewMat))'
     if terrain:
-        native = '(UseRgss == 1 ? sampleRGSS(Sampler0, texCoord0, 1.0f / TextureSize) : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize))'
-        modulation = ' * vertexColor'
+        varying = ('layout(location = 6) flat in ivec4 chromaHeightRect;\n'
+                   'layout(location = 7) flat in ivec2 chromaDiffuseOrigin;\n\n') + varying
+        alpha_args = ('\n            transpose(mat3(ModelViewMat)), chromaHeightRect, chromaDiffuseOrigin')
+        sampler = ' : sampleNearest(Sampler0, texCoord0, 1.0f / TextureSize)) * vertexColor;'
+        assert shader.count(sampler) == 1
+        shader = shader.replace(sampler, '\n                               ' + sampler.lstrip())
     else:
-        native = 'texture(Sampler0, texCoord0)'
-        modulation = (' * vertexColor' if overlay else
-            ' * vertexColor * ColorModulator' if block or particle else '')
-    anchor = f'    vec4 color = {native}{modulation};\n'
+        alpha_args = ' ' + alpha_args
+    anchor = 'void main() {'
     assert shader.count(anchor) == 1
-    sample_material = (f'chromaSampleTerrainMaterial(Sampler0, texCoord0, {native}, chromaMaterialPhase, UseRgss == 1)'
-                       if terrain else f'chromaSampleMaterial(Sampler0, texCoord0, {native}, chromaMaterialPhase)')
-    shader = shader.replace(anchor,
-        f'    ChromaMaterial chromaMaterial = {sample_material};\n'
-        f'    vec4 color = chromaMaterial.color{modulation};\n')
-    if not (particle or overlay):
-        branch = MATERIAL_BRANCH
-        if entity_caster:
-            # Existing entity alpha 1 must keep priority in disabled/contact modes.
-            branch = ('\n    #if CHROMA_STATIC_WORLD || CHROMA_ENTITY_SHADOWS == 1 || !CHROMA_TRANSPARENT_DEPTH_MASK\n'
-                      + branch + '    #endif\n')
-        anchor = '    fragColor = calculateFinalColor(color);\n'
-        assert shader.count(anchor) == 1
-        shader = shader.replace(anchor, anchor + branch)
-    return shader
+    shader = shader.replace(anchor, varying + '\n' + anchor)
+    anchor = '    fragColor = calculateFinalColor(color);\n'
+    assert shader.count(anchor) == 1
+    height_alpha = f'chromaHeightMaterialAlpha(Sampler0, texCoord0, chromaMaterialEye,{alpha_args})'
+    return shader.replace(anchor, anchor + WORLD_MATERIAL_BRANCH.format(height_alpha=height_alpha))
 
 
-def transform(vanilla: str, stage: str, *, entity_caster: bool = False) -> str:
+def transform(vanilla: str, stage: str, *, entity_caster: bool = False, item_caster: bool = False) -> str:
     """Add Chroma hooks without editing the vanilla color/geometry branches."""
     if stage == 'vsh':
         anchor = '#include <minecraft:projection.glsl>\n'
@@ -289,20 +299,21 @@ def transform(vanilla: str, stage: str, *, entity_caster: bool = False) -> str:
         shader = before + 'uniform sampler2D Sampler0;\n' + VARYINGS.format(direction='out') + VERTEX_HELPER + '\nvoid main() {' + after
         end = shader.rfind('}')
         shader = shader[:end] + VERTEX_BRANCH + shader[end:]
-        return transform_material(shader, stage)
+        return shader
 
     anchor = '#ifdef GLINT\n#include <minecraft:globals.glsl>\n#endif'
     assert vanilla.count(anchor) == 1
     shader = vanilla.replace(anchor, '#include <minecraft:globals.glsl>\n#include <minecraft:projection.glsl>\n#include <chroma:ferry_guard.glsl>')
-    if entity_caster:
+    if entity_caster or item_caster:
+        assert not (entity_caster and item_caster)
         shader = shader.replace('#include <chroma:ferry_guard.glsl>\n',
             '#include <chroma:ferry_guard.glsl>\n#include <chroma:shadow_config.glsl>\n')
         anchor = '    fragColor = calculateFinalColor(color);\n'
         assert shader.count(anchor) == 1
-        shader = shader.replace(anchor, anchor + ENTITY_CASTER_BRANCH)
+        shader = shader.replace(anchor, anchor + (ENTITY_CASTER_BRANCH if entity_caster else ITEM_CASTER_BRANCH))
     before, after = shader.split('void main() {', 1)
     shader = before + VARYINGS.format(direction='in') + FRAGMENT_HELPER + '\nvoid main() {\n' + FRAGMENT_BRANCH + after
-    return transform_material(shader, stage, entity_caster=entity_caster)
+    return shader
 
 
 def transform_position_color(vanilla: str, stage: str = 'vsh') -> str:
@@ -343,8 +354,7 @@ def transform_screen_overlay(vanilla: str) -> str:
     shader = vanilla.replace(anchor, anchor + '\n' + POSITION_COLOR_FRAGMENT_INCLUDES)
     anchor = 'void main() {'
     assert shader.count(anchor) == 1
-    shader = shader.replace(anchor, anchor + SCREEN_OVERLAY_FRAGMENT_BRANCH)
-    return transform_material(shader, 'fsh', overlay=True)
+    return shader.replace(anchor, anchor + SCREEN_OVERLAY_FRAGMENT_BRANCH)
 
 
 def write_screen_overlay(jar: ZipFile, output: Path) -> None:
@@ -353,17 +363,16 @@ def write_screen_overlay(jar: ZipFile, output: Path) -> None:
     destination = output / rel
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(transform_screen_overlay(vanilla), encoding='utf-8', newline='\n')
-    rel = 'assets/minecraft/shaders/core/position_tex_color.vsh'
-    vanilla = jar.read(rel).decode('utf-8').replace('\r\n', '\n')
-    (output / rel).write_text(transform_material(vanilla, 'vsh', overlay=True), encoding='utf-8', newline='\n')
 
 
 TRANSPARENT_DEPTH_BRANCH = """#if !CHROMA_STATIC_WORLD && CHROMA_TRANSPARENT_DEPTH_MASK
-    // OIT has already resolved native visibility and premultiplied color.
-    // Its nearest translucent depth is not opaque world geometry. Preserve
-    // color/coverage and mark this pixel unknown to Dynamic's depth consumer.
-    // Fully transparent holes were discarded above, retaining background depth.
-    gl_FragDepth = 1.0;
+    // Player skins use OIT even at opaque texels. Native depth bounds carry
+    // both the nearest fragment (B) and the nearest opaque fragment (A).
+    // Restore world depth only when the front fragment itself is opaque.
+    float closestOpaqueDepth = subpassLoad(DepthBoundsSampler).a;
+    bool opaqueFront = coverage >= 1.0 && closestBoundDeviceDepth > 0.000001
+        && closestBoundDeviceDepth < 0.999999 && closestBoundDeviceDepth == closestOpaqueDepth;
+    gl_FragDepth = opaqueFront ? closestBoundDeviceDepth : 1.0;
     #else
     gl_FragDepth = closestBoundDeviceDepth;
     #endif"""
@@ -415,8 +424,23 @@ def transform_particle(vanilla: str) -> str:
     shader = shader.replace(anchor, anchor + PARTICLE_OIT_BRANCH)
     anchor = '    fragColor = calculateFinalColor(color);\n'
     assert shader.count(anchor) == 1
-    shader = shader.replace(anchor, anchor + PARTICLE_OPAQUE_BRANCH)
-    return transform_material(shader, 'fsh', particle=True)
+    return shader.replace(anchor, anchor + PARTICLE_OPAQUE_BRANCH)
+
+
+def transform_entity_shadow(vanilla: str) -> str:
+    """Keep the vanilla interfaces while rejecting only the ground-shadow geometry."""
+    original = """    gl_Position = ProjMat * ModelViewMat * vec4(Position, 1.0);
+
+    sphericalVertexDistance = fog_spherical_distance(Position);
+    cylindricalVertexDistance = fog_cylindrical_distance(Position);"""
+    clipped = """    // Only the vanilla ground shadow uses this pipeline. Clip every quad
+    // before rasterization to skip all three OIT stages for this geometry.
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    sphericalVertexDistance = 0.0;
+    cylindricalVertexDistance = 0.0;"""
+    if vanilla.count(original) != 1:
+        raise ValueError('Unexpected entity shadow vertex shader')
+    return vanilla.replace(original, clipped)
 
 
 def write_material_cores(jar: ZipFile, output: Path) -> None:
@@ -431,14 +455,11 @@ def write_material_cores(jar: ZipFile, output: Path) -> None:
     rel = 'assets/minecraft/shaders/core/particle.fsh'
     vanilla = jar.read(rel).decode('utf-8').replace('\r\n', '\n')
     (output / rel).write_text(transform_particle(vanilla), encoding='utf-8', newline='\n')
-    rel = 'assets/minecraft/shaders/core/particle.vsh'
-    vanilla = jar.read(rel).decode('utf-8').replace('\r\n', '\n')
-    (output / rel).write_text(transform_material(vanilla, 'vsh', particle=True), encoding='utf-8', newline='\n')
 
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--client-jar', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    parser.add_argument('--client-jar', type=Path, default=Path(os.environ['APPDATA']) / 'PrismLauncher/libraries/com/mojang/minecraft/26.4.1/minecraft-26.4.1-client.jar')
     parser.add_argument('--output', type=Path, default=Path(__file__).resolve().parents[1])
     args = parser.parse_args()
     with ZipFile(args.client_jar) as jar:
@@ -448,8 +469,9 @@ def main():
                 vanilla = jar.read(rel).decode('utf-8').replace('\r\n', '\n')
                 destination = args.output / rel
                 destination.parent.mkdir(parents=True, exist_ok=True)
-                destination.write_text(transform(vanilla, stage, entity_caster=stem == 'entity' and
-                    (Path(__file__).resolve().parents[1] / 'assets/chroma/shaders/include/shadow_config.glsl').exists()),
+                tagged = (Path(__file__).resolve().parents[1] / 'assets/chroma/shaders/include/shadow_config.glsl').exists()
+                destination.write_text(transform(vanilla, stage, entity_caster=tagged and stem == 'entity',
+                                                 item_caster=tagged and stem == 'item'),
                     encoding='utf-8', newline='\n')
                 print(rel)
         write_position_color(jar, args.output)
@@ -464,6 +486,10 @@ def main():
         print('assets/minecraft/shaders/core/position_tex_color.fsh')
         write_oit_composite(jar, args.output)
         print('assets/minecraft/shaders/core/oit_composite.fsh')
+        rel = 'assets/minecraft/shaders/core/rendertype_entity_shadow.vsh'
+        shadow = jar.read(rel).decode('utf-8').replace('\r\n', '\n')
+        (args.output / rel).write_text(transform_entity_shadow(shadow), encoding='utf-8', newline='\n')
+        print(rel)
         write_material_cores(jar, args.output)
         print('assets/minecraft/shaders/core/{terrain,block,particle}: material hooks')
 

@@ -1,73 +1,95 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : require
-#include <chroma:bits.glsl>
+#define CHROMA_ISOLATED_PIXEL 1
+#include <chroma:evaluate.glsl>
+// Irradiance is evaluated in a smaller region of a native-size scratch image.
+// The scene colour is never downsampled. This pass re-reads full-resolution
+// material, depth, first-person tags and local emission.
+uniform sampler2D IrradianceSampler;
+vec4 chromaGatherLight(ivec2 ipx, vec2 suv, float depth, ivec2 size, vec2 slope, ivec2 scale) {
+    if (all(equal(scale,ivec2(1)))) {
+        vec4 direct=texelFetch(IrradianceSampler,ipx,0);
+        if(direct.r<=direct.a+.01) return direct;
+    } else {
+        ivec2 smallSize=(size+scale-1)/scale;
+        ivec2 first=size-smallSize;
+        ivec2 offset=chromaGridOffset(scale);
+        ivec2 anchor=max(ipx-offset,ivec2(0));
+        ivec2 lo=min(anchor/scale,smallSize-1);
+        ivec2 hi=min(lo+1,smallSize-1);
+        ivec2 p0=min(lo*scale+offset,size-1);
+        ivec2 p1=min(hi*scale+offset,size-1);
+        vec2 f=clamp(vec2(ipx-p0)/vec2(max(p1-p0,ivec2(1))),0.0,1.0);
+        vec4 sx=vec4(p0.x,p1.x,p0.x,p1.x);
+        vec4 sy=vec4(p0.y,p0.y,p1.y,p1.y);
+        vec4 z=vec4(texelFetch(InDepthSampler,p0,0).r,
+                    texelFetch(InDepthSampler,ivec2(p1.x,p0.y),0).r,
+                    texelFetch(InDepthSampler,ivec2(p0.x,p1.y),0).r,
+                    texelFetch(InDepthSampler,p1,0).r);
+        // Only compare depth after removing the projected slope of the
+        // native pixel. Prevent a floor sample from colouring the wall beside it.
+        vec4 error=z-depth-slope.x*(sx-float(ipx.x))-slope.y*(sy-float(ipx.y));
+        float tolerance=depth*(scale.x>=4 ? 0.0035 : 0.001)*float(scale.x);
+        vec4 k=max(vec4(0),1.0-abs(error)/max(1.e-7,tolerance));
 
-// Reconstruct visible surfaces from depth and add marker lights plus a local
-// source glow. The matrix and colour caches supply lamp data.
-
-// Light appearance. Marker scale.x controls radius; scale.y controls intensity.
-#define RADIUS_GAIN     CHROMA_RADIUS_GAIN
-
-#include <minecraft:globals.glsl>
-#include <chroma:lighting.glsl>
-#include <chroma:auto_read.glsl>
-#include <chroma:shadow_filter.glsl>
-#include <chroma:normal_encoding.glsl>
-#include <chroma:light_bounds.glsl>
-uniform sampler2D LightBoundsSampler;
-
-uniform sampler2D InSampler;
-uniform sampler2D InDepthSampler;
-uniform sampler2D ColorSampler;
-uniform sampler2D MatDecSampler;
-uniform sampler2D TileSampler;
-uniform sampler2D CatalogSampler;
-
-float chromaDepth(vec2 uv) {
-    return texture(InDepthSampler, uv).r;
-}
-
-layout(location = 0) in vec2 texCoord;
-layout(location = 1) flat in int cameraValid;
-layout(location = 2) flat in mat4 cameraInvProj;
-layout(location = 6) flat in mat4 cameraProj;
-layout(location = 10) flat in vec3 cameraDown;
-layout(location = 11) flat in int autoLastAddress;
-layout(location = 12) flat in mat3 cameraInvRot;
-layout(location = 15) flat in vec3 cameraRayOrigin;
-layout(location = 0) out vec4 fragColor;
-
-vec3 aces(vec3 x) {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-}
-
-vec3 reconstructEyePosAt(vec2 uv, float d, mat4 invProj) {
-    // Minecraft 26.3 uses reversed depth with zero-to-one clip coordinates.
-    float ndcZ = d;
-    vec4 clip = vec4(uv * 2.0 - 1.0, ndcZ, 1.0);
-    vec4 eye  = invProj * clip;
-    return eye.xyz / eye.w;
-}
-
-#include <chroma:entity_shadow.glsl>
-
-// Ignore reserved transport pixels when looking up scene colour or occlusion.
-int chromaSceneCleanY(ivec2 ipx, ivec2 frameSize) {
-    int cleanY = -1;
-    if (chromaAutoHeaderPixel(ipx, frameSize)) cleanY = frameSize.y - 2;
-    else {
-        int address = chromaRawAddressAtPixel(ipx, frameSize);
-        if (address >= 0 && address <= autoLastAddress && chromaCatalogHas(CatalogSampler, address))
-            cleanY = chromaAutoOrigin(address, frameSize).y - 1;
+        // At the last row or column the second weight is zero. Keep both
+        // samples inside the scratch region even for a 1x1 render target.
+        ivec2 startPixel=first+lo;
+        ivec2 endPixel=first+hi;
+        vec4 a=texelFetch(IrradianceSampler,startPixel,0);
+        vec4 b=texelFetch(IrradianceSampler,ivec2(endPixel.x,startPixel.y),0);
+        vec4 c=texelFetch(IrradianceSampler,ivec2(startPixel.x,endPixel.y),0);
+        vec4 d=texelFetch(IrradianceSampler,endPixel,0);
+        // Tighten the interpolation only across a large lighting discontinuity.
+        // In the penumbra the response remains bilinear.
+        vec4 l=vec4(a.w,b.w,c.w,d.w);
+        float spread=max(max(l.x,l.y),max(l.z,l.w))-min(min(l.x,l.y),min(l.z,l.w));
+        vec2 bump=smoothstep(vec2(.14),vec2(.86),f);
+        vec2 pick=mix(f,bump,smoothstep(.18,.55,spread));
+        vec4 weights=k*k*vec4(1.-pick.x,pick.x,1.-pick.x,pick.x)*vec4(1.-pick.y,1.-pick.y,pick.y,pick.y);
+        weights *= step(vec4(a.x,b.x,c.x,d.x),vec4(a.w,b.w,c.w,d.w)+0.01);
+        float sum=dot(weights,vec4(1));
+        vec4 light=a*weights.x+b*weights.y+c*weights.z+d*weights.w;
+        // An isolated wire or the edge of an object may have no same-surface
+        // neighbour. Shade it directly with the same lamps, this frame.
+        float edge=max(max(weights.x,weights.y),max(weights.z,weights.w));
+        // On the wider grid a single supported neighbour can be the
+        // only native sample of a narrow face. Never reuse an empty tap.
+        if (sum>0.42 || edge>0.12 || (scale.x>=4 && sum>0.0001)) return light/sum;
     }
-    return cleanY;
+    return chromaEvaluate(suv,depth,size);
 }
-
+uniform sampler2D LightBoundsSampler;
 #include <chroma:source_glow.glsl>
-
-
-// Camera matrices are decoded once per screen-triangle vertex. Each shaded
-// pixel visits only the sources in its tile.
+vec3 chromaGlowAt(vec2 uv,float depth,bool sky) {
+    vec3 total=vec3(0.0);
+#if CHROMA_GLOW_ENABLED
+    ivec2 tile=clamp(ivec2(uv*vec2(CHROMA_TILE_DIMS)),ivec2(0),CHROMA_TILE_DIMS-1);
+    int count=min(128,int(chromaMdBits(MatDecSampler,42)));
+    ivec2 t=ivec2(tile.x*4,tile.y+72);
+    uint banks=packUnorm4x8(texelFetch(TileSampler,ivec2(tile.x,tile.y+145),0));
+    if(banks==0u)return total;
+    vec3 ray=normalize(reconstructEyePosAt(uv,0.5,cameraInvProj)-cameraRayOrigin);
+    float range=sky ? 1.e20 : length(reconstructEyePosAt(uv,depth,cameraInvProj)-cameraRayOrigin);
+    while(banks!=0u) {
+        int bank=findLSB(banks);
+        banks&=banks-1u;
+        uint mask=packUnorm4x8(texelFetch(TileSampler,t+ivec2(bank,0),0));
+        while(mask!=0u) {
+            int k=bank*32+findLSB(mask);
+            mask&=mask-1u;
+            vec3 centre=chromaMdLampEyeOf(MatDecSampler,k);
+            float radius=max(chromaMdLampRadiusOf(MatDecSampler,k)*RADIUS_GAIN,0.001);
+            float strength=chromaSourceGlow(centre,radius,ray,range,k);
+            if(strength>0.0) {
+                float intensity=max(chromaMdRenderIntensity(MatDecSampler,k)*INTENSITY_GAIN,0.0);
+                total+=texelFetch(ColorSampler,ivec2(k,0),0).rgb*(intensity*strength);
+            }
+        }
+    }
+#endif
+    return total;
+}
 void main() {
     vec3 albedo = texture(InSampler, texCoord).rgb;
     vec2 suv = texCoord;
@@ -79,6 +101,17 @@ void main() {
         suv.y = (float(cleanY) + 0.5) / float(frameSize.y);
     }
     float d = chromaDepth(suv);
+    // Screen-space depth is affine across each triangle, including perspective.
+    // Derivatives are taken before the first non-uniform return.
+    vec2 slope = vec2(dFdx(d),dFdy(d)/dFdy(gl_FragCoord.y));
+    slope = mix(slope,vec2(0.0),greaterThan(abs(slope),vec2(d*0.018)));
+    if (d >= 0.999999) {
+        // Exactly 1.0 still covers non-world pixels that must remain unlit.
+        vec3 overlayColor = cameraValid != 0 && chromaFirstPersonDepth(d)
+            ? chromaFirstPersonColor(albedo, suv, frameSize, d) : albedo;
+        fragColor = vec4(overlayColor, 1.0);
+        return;
+    }
 #if !CHROMA_STATIC_WORLD && CHROMA_PARTICLE_DEPTH_MASK
     // Opaque particles keep their native colour/depth test and carry alpha=0
     // as an observed-geometry exclusion tag. OIT particles use the depth tag.
@@ -87,173 +120,18 @@ void main() {
         return;
     }
 #endif
-    // The hand/3D-HUD integration hook marks only covered pixels. Preserve their
-    // vanilla color instead of interpreting their different projection as world.
-    if (d >= 0.999999) {
-        fragColor = vec4(albedo, 1.0);
-        return;
-    }
     bool isSky = d <= 0.000001;
     if (cameraValid == 0) {
         fragColor = vec4(albedo, 1.0);
         return;
     }
-    ivec2 tileSize = textureSize(TileSampler, 0);
-    tileSize.x /= 4;
-    ivec2 tilePixel = clamp(ivec2(suv * vec2(tileSize)), ivec2(0), tileSize - 1);
-    uvec4 maskBytes0 = uvec4(texelFetch(TileSampler, ivec2(tilePixel.x * 4, tilePixel.y), 0) * 255.0 + 0.5);
-    uvec4 maskBytes1 = uvec4(texelFetch(TileSampler, ivec2(tilePixel.x * 4 + 1, tilePixel.y), 0) * 255.0 + 0.5);
-    uvec4 maskBytes2 = uvec4(texelFetch(TileSampler, ivec2(tilePixel.x * 4 + 2, tilePixel.y), 0) * 255.0 + 0.5);
-    uvec4 maskBytes3 = uvec4(texelFetch(TileSampler, ivec2(tilePixel.x * 4 + 3, tilePixel.y), 0) * 255.0 + 0.5);
-    uint mask0 = maskBytes0.r | (maskBytes0.g << 8) | (maskBytes0.b << 16) | (maskBytes0.a << 24);
-    uint mask1 = maskBytes1.r | (maskBytes1.g << 8) | (maskBytes1.b << 16) | (maskBytes1.a << 24);
-    uint mask2 = maskBytes2.r | (maskBytes2.g << 8) | (maskBytes2.b << 16) | (maskBytes2.a << 24);
-    uint mask3 = maskBytes3.r | (maskBytes3.g << 8) | (maskBytes3.b << 16) | (maskBytes3.a << 24);
-    if ((mask0 | mask1 | mask2 | mask3) == 0u) {
-        fragColor = vec4(albedo, 1.0);
-        return;
-    }
 
-    vec3 fragPos = vec3(0.0);
-    vec3 normal = vec3(0.0);
+    vec3 outc=albedo;
     if (!isSky) {
-        fragPos = reconstructEyePosAt(suv, d, cameraInvProj);
-        vec2 tpx = 1.0 / vec2(textureSize(InDepthSampler, 0));
-        float dLn = chromaDepth(suv - vec2(tpx.x, 0.0));
-        float dRn = chromaDepth(suv + vec2(tpx.x, 0.0));
-        float dDn = chromaDepth(suv - vec2(0.0, tpx.y));
-        float dUn = chromaDepth(suv + vec2(0.0, tpx.y));
-        vec3 pL = reconstructEyePosAt(suv - vec2(tpx.x, 0.0), dLn, cameraInvProj);
-        vec3 pR = reconstructEyePosAt(suv + vec2(tpx.x, 0.0), dRn, cameraInvProj);
-        vec3 pD = reconstructEyePosAt(suv - vec2(0.0, tpx.y), dDn, cameraInvProj);
-        vec3 pU = reconstructEyePosAt(suv + vec2(0.0, tpx.y), dUn, cameraInvProj);
-        vec3 dxp = (abs(dRn - d) < abs(d - dLn)) ? (pR - fragPos) : (fragPos - pL);
-        vec3 dyp = (abs(dUn - d) < abs(d - dDn)) ? (pU - fragPos) : (fragPos - pD);
-        normal = normalize(cross(dxp, dyp));
-        if (dot(normal, fragPos) > 0.0) normal = -normal;
+        vec4 energy=chromaGatherLight(ivec2(suv*vec2(frameSize)),suv,d,frameSize,slope,chromaScale());
+        outc=chromaLitColor(albedo,energy.rgb,energy.a);
     }
-    // A ray is also available on the sky, where there is no surface receiver.
-    vec3 viewRay = normalize(reconstructEyePosAt(suv, 0.5, cameraInvProj) - cameraRayOrigin);
-    float sceneDistance = isSky ? 1.0e20 : length(fragPos - cameraRayOrigin);
-    vec3 glowRadiance = vec3(0.0);
-    vec3 radiance = vec3(0.0);
-    float reachLum = 0.0;
-    float shadowDebug = 1.0;
-    vec3 worldReceiver = cameraInvRot * fragPos;
-    vec3 worldNormal = cameraInvRot * normal;
-    vec3 mappedWorldNormal = chromaDecodeMaterialNormal(texelFetch(InSampler,
-        ivec2(suv * vec2(frameSize)), 0).a, worldNormal);
-    vec3 lightingNormal = transpose(cameraInvRot) * mappedWorldNormal;
-    worldReceiver = chromaShadowReceiver(worldReceiver, worldNormal);
-    vec3 lightReceiver = fragPos;
-#if CHROMA_SHADOW_PIXELATE
-    // Falloff, cone edges and shadows use the same world-grid surface sample.
-    lightReceiver = transpose(cameraInvRot) * worldReceiver;
-#endif
-#if CHROMA_SHADOWS_ENABLED && !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS == 2 && CHROMA_TRANSPARENT_DEPTH_MASK
-    // Keep receiving normal Chroma/world shadows, without contact self-shadow.
-    bool entityReceiver = chromaEntityShadowTag(texelFetch(InSampler,
-        ivec2(suv * vec2(frameSize)), 0).a);
-#endif
-    vec4 previousShadowSource = vec4(0.0);
-    float previousVisibility = 1.0;
-    while ((mask0 | mask1 | mask2 | mask3) != 0u) {
-        int bank = mask0 != 0u ? 0 : (mask1 != 0u ? 1 : (mask2 != 0u ? 2 : 3));
-        uint activeMask = bank == 0 ? mask0 : (bank == 1 ? mask1 : (bank == 2 ? mask2 : mask3));
-        int k = chromaFirstBit(activeMask) + bank * 32;
-        if (bank == 0) mask0 &= mask0 - 1u;
-        else if (bank == 1) mask1 &= mask1 - 1u;
-        else if (bank == 2) mask2 &= mask2 - 1u;
-        else mask3 &= mask3 - 1u;
-        vec3 lPos = chromaMdLampEyeOf(MatDecSampler, k);
-        float lRad = max(chromaMdLampRadiusOf(MatDecSampler, k) * RADIUS_GAIN, 0.001);
-        int lShape = chromaMdLampShapeOf(MatDecSampler, k);
-        float glowWeight = chromaSourceGlow(lPos, lRad, viewRay, sceneDistance);
-        float surfaceWeight = 0.0;
-        float unshadowedWeight = 0.0;
-        float visibility = 1.0;
-        if (!isSky) {
-            vec3 toL = lPos - lightReceiver;
-            float dist = length(toL);
-            if (dist <= lRad) {
-                vec3 L = toL / max(dist, 1e-4);
-                float diff = max(dot(lightingNormal, L), 0.0);
-                // Relief cannot turn a physically back-facing block face into
-                // a light receiver. Shadow tests always keep the geometric normal.
-                if (dot(normal, L) <= 0.0) diff = 0.0;
-                float rx = clamp(dist / lRad, 0.0, 1.0);
-                float fall = 1.0 - smoothstep(FALLOFF_CORE, 1.0, rx);
-                if (lShape >= 1 && lShape <= 3) {
-                    float cosIn = SPOT_COS_INNER, cosOut = SPOT_COS_OUTER;
-                    if (lShape == 1) { cosIn = SPOT_NARROW_COS_INNER; cosOut = SPOT_NARROW_COS_OUTER; }
-                    else if (lShape == 3) { cosIn = SPOT_WIDE_COS_INNER; cosOut = SPOT_WIDE_COS_OUTER; }
-                    vec3 axis = -normalize(chromaMdLampFacingOf(MatDecSampler, k));
-                    fall *= smoothstep(cosOut, cosIn, dot(-L, axis));
-                } else if (lShape == 4) {
-                    fall *= smoothstep(0.0, DOME_EDGE, dot(normalize(-toL), cameraDown));
-                }
-                surfaceWeight = LIGHT_STRENGTH * diff * fall;
-                unshadowedWeight = surfaceWeight;
-#if CHROMA_SHADOWS_ENABLED
-                if (surfaceWeight > 0.0001) {
-                    // Colour and cone shape do not change radial occlusion.
-                    // Reuse an exact colocated source; distinct positions stay independent.
-                    vec4 shadowSource = vec4(lPos, lRad);
-                    if (any(notEqual(shadowSource, previousShadowSource))) {
-                        #if CHROMA_ADAPTIVE_SHADOWS && !CHROMA_STATIC_WORLD && CHROMA_SHADOW_SAMPLES == 16
-                        ivec4 lightRect = chromaBoundsRect(chromaBoundsRead(LightBoundsSampler, k));
-                        vec2 span = vec2(lightRect.zw - lightRect.xy + 1) / vec2(CHROMA_TILE_DIMS);
-                        chromaShadowDetail = smoothstep(0.10, 0.30, max(span.x, span.y));
-                        #endif
-                        previousVisibility = chromaShadow(k, worldReceiver,
-                            worldNormal, cameraInvRot * lPos, lRad);
-#if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS == 2 && CHROMA_TRANSPARENT_DEPTH_MASK
-                        if (previousVisibility > 0.0 && !entityReceiver)
-                            previousVisibility *= chromaEntityShadow(lightReceiver, normal, lPos, frameSize);
-#endif
-                        previousShadowSource = shadowSource;
-                    }
-                    visibility = previousVisibility;
-                    surfaceWeight *= visibility;
-                    shadowDebug = min(shadowDebug, visibility);
-                }
-#endif
-            }
-        }
-        if (surfaceWeight == 0.0 && glowWeight == 0.0) continue;
-        float lInt = max(chromaMdRenderIntensity(MatDecSampler, k) * INTENSITY_GAIN, 0.0);
-        vec3 lCol = texelFetch(ColorSampler, ivec2(k, 0), 0).rgb;
-        glowRadiance += lCol * (lInt * glowWeight);
-        radiance += lCol * (lInt * surfaceWeight);
-        // Saturate each lamp's response before applying shadow coverage. A
-        // bright lamp's first visible sample must not fill the whole penumbra.
-        // RGB still uses actual shadowed energy; fully lit output is unchanged,
-        // and a blocked lamp contributes nothing to another lamp's response.
-        float unshadowedLum = dot(lCol, vec3(0.2125, 0.7154, 0.0721)) * lInt * unshadowedWeight;
-        reachLum += min(unshadowedLum, LOOK_FULL_LUM) * visibility;
-    }
-
-    float radLum = dot(radiance, vec3(0.2125, 0.7154, 0.0721));
-    vec3 outc = albedo;
-    float reach = 0.0;
-    if (radLum > 1e-4) {
-        vec3 hueDir = radiance / radLum;
-        float env = smoothstep(0.0, LOOK_FULL_LUM, reachLum);
-        outc = albedo * (1.0 + hueDir * LOOK_CORE);
-#if ENABLE_ACES
-        vec3 perCh = aces(outc);
-        float lumIn = dot(outc, vec3(0.2125, 0.7154, 0.0721));
-        float lumOut = aces(vec3(lumIn)).r;
-        vec3 hue = outc * (lumOut / max(lumIn, 1e-4));
-        outc = mix(perCh, hue, TONE_SAT);
-#endif
-        reach = env;
-    }
-    outc = mix(albedo, outc, reach);
-    // Local emission is independent of surface lighting and never darkens it.
-    outc += max(vec3(1.0) - outc, vec3(0.0)) * (vec3(1.0) - exp(-glowRadiance));
-    fragColor = vec4(outc, 1.0);
-#if CHROMA_SHADOWS_ENABLED && CHROMA_SHADOW_DEBUG
-    fragColor = vec4(vec3(shadowDebug), 1.0);
-#endif
+    vec3 glow=chromaGlowAt(suv,d,isSky);
+    outc+=max(vec3(1.0)-outc,vec3(0.0))*(vec3(1.0)-exp(-glow));
+    fragColor=vec4(outc,1.0);
 }

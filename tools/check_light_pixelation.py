@@ -30,11 +30,13 @@ def weight(receiver, normal, light, radius, shape):
 
 def check():
     shade = re.sub(r'\s+', '', (ROOT/'assets/chroma/shaders/post/shade.fsh').read_text())
+    bounds = re.sub(r'\s+', '', (ROOT/'assets/chroma/shaders/post/light_bounds.fsh').read_text())
     tiles = re.sub(r'\s+', '', (ROOT/'assets/chroma/shaders/post/tile_masks.fsh').read_text())
     assert 'vec3lightReceiver=fragPos;#ifCHROMA_SHADOW_PIXELATE' in shade
     assert 'lightReceiver=transpose(cameraInvRot)*worldReceiver;' in shade
     assert 'vec3toL=lPos-lightReceiver;' in shade, 'Light still bypasses the shared grid'
-    assert 'radius+=1.25/float(max(CHROMA_SHADOW_PIXELS_PER_BLOCK,1));' in tiles
+    assert 'radius+=1.25/float(max(CHROMA_SHADOW_PIXELS_PER_BLOCK,1));' in bounds
+    assert 'chromaBoundsRead(LightBoundsSampler,k)' in tiles
     subdivisions = setting('CHROMA_SHADOW_PIXELS_PER_BLOCK')
     cases = 0
     for normal in ((0,1,0),unit((.3,1,-.2))):

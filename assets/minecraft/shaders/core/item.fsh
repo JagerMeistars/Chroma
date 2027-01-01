@@ -4,11 +4,10 @@
 #include <minecraft:globals.glsl>
 #include <minecraft:projection.glsl>
 #include <chroma:ferry_guard.glsl>
+#include <chroma:shadow_config.glsl>
 #include <minecraft:fog.glsl>
 #include <minecraft:dynamictransforms.glsl>
 #include <minecraft:oit.glsl>
-
-#include <chroma:normal_material.glsl>
 
 uniform sampler2D Sampler0;
 
@@ -45,14 +44,13 @@ vec4 calculateFinalColor(vec4 color) {
     color.rgb += glintColor.rgb * glintColor.rgb;
     #endif
 
+    color = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+
     #ifdef OIT_ACCUMULATE
     color = sampleColorForAccumulation(color);
-    vec4 fogColor = vec4(FogColor.rgb * color.a, FogColor.a);
-    #else
-    vec4 fogColor = FogColor;
     #endif
 
-    return apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, fogColor);
+    return color;
 }
 #endif
 
@@ -64,9 +62,7 @@ layout(location = 10) in vec4 chromaEye;
 layout(location = 11) flat in vec4 chromaColor;
 layout(location = 12) flat in int chromaShape;
 layout(location = 13) flat in vec3 chromaFacing;
-layout(location = 14) flat in ivec3 chromaSlotPhase;
-#define chromaSlot chromaSlotPhase.x
-#define chromaMaterialPhase chromaSlotPhase.yz
+layout(location = 14) flat in int chromaSlot;
 
 // Every marker writes the same current-camera header at the near plane.
 // Scan the whole packet surface: draw order cannot select a source-address bound.
@@ -124,8 +120,6 @@ vec4 chromaMarkerColor() {
     return chromaAutoEncode(words[local.x + local.y * 4]);
 }
 
-layout(location = 15) in vec3 chromaMaterialEye;
-
 void main() {
 
     if (chromaMarker > 0.5) {
@@ -142,8 +136,7 @@ void main() {
     // First-person items can clear scene depth before end_of_frame reads data.
     if (chromaReservedPixel()) discard;
 
-    ChromaMaterial chromaMaterial = chromaSampleMaterial(Sampler0, texCoord0, texture(Sampler0, texCoord0), chromaMaterialPhase);
-    vec4 color = chromaMaterial.color;
+    vec4 color = texture(Sampler0, texCoord0);
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
@@ -160,14 +153,11 @@ void main() {
     executeAlphaOnlyPhase(gl_FragCoord.z, color.a);
     #else
     fragColor = calculateFinalColor(color);
-
-    #if !defined(OIT)
-    // Item/entity cutout and blended pipelines can share shader defines.
-    // Leave native materials and fractional coverage untouched; only fully
-    // covered prepared texels may carry a material normal here.
-    if (ProjMat[2][3] != 0.0 && chromaMaterial.mapped && fragColor.a >= 254.5 / 255.0)
-        fragColor.a = chromaMaterialAlpha(chromaMaterial,
-            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat)));
+    #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS == 3 && CHROMA_TRANSPARENT_DEPTH_MASK && !defined(OIT)
+    // Track perspective, opaque dropped items and item displays every frame.
+    // Keep the original alpha in orthographic GUIs and at fractional coverage.
+    if (ProjMat[2][3] != 0.0 && fragColor.a >= 254.5 / 255.0)
+        fragColor.a = CHROMA_MODEL_ALPHA;
     #endif
     #endif
 }

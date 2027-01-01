@@ -2,34 +2,35 @@
 #define CHROMA_VOXEL_SPACE
 // The caller includes minecraft:globals.glsl before this file.
 #include <chroma:shadow_config.glsl>
-#define CHROMA_VOX_CELLS 4
-#define CHROMA_VOX_N 256
-#define CHROMA_VOX_CELL 0.25
+#define CHROMA_VOX_CELLS 2
+#define CHROMA_VOX_N 128
+#define CHROMA_VOX_CELL 0.5
 #define CHROMA_VOX_PUSH (CHROMA_VOX_CELL * 0.08)
-#define CHROMA_VOX_SURFACES 4
-#define CHROMA_VOX_META_MAGIC 0xC70B0256u
+#define CHROMA_VOX_SURFACES 3
+#define CHROMA_VOX_META_MAGIC 0xC7313391u
 #ifndef CHROMA_VOX_UPDATE_PHASES
-#define CHROMA_VOX_UPDATE_PHASES (CHROMA_VOX_CELLS * 2)
+#define CHROMA_VOX_UPDATE_PHASES 8
 #endif
 
+#if CHROMA_VOX_UPDATE_PHASES != 8
+#error The atlas and the per-frame comparison require eight contiguous strips
+#endif
 bool chromaVoxUpdateSlice(ivec3 voxel, uint frame) {
-    // Keep adjacent X records in the same update phase: mixed active lanes
-    // still execute the expensive acquisition on the whole GPU group.
-    int phase = voxel.y ^ (voxel.z >> 3);
+    // Update both Y children of an occupancy cell together. This keeps
+    // adjacent XZ quads and their packed coarse bit in the same phase.
+    // Mask before shifting so negative world coordinates wrap identically.
+    int phase = ((voxel.y & 127) >> 1) ^ ((voxel.z & 127) >> 3);
     return (phase % CHROMA_VOX_UPDATE_PHASES + CHROMA_VOX_UPDATE_PHASES)
         % CHROMA_VOX_UPDATE_PHASES == int(frame % uint(CHROMA_VOX_UPDATE_PHASES));
 }
 
 uint chromaVoxDecode(vec4 value) {
-    uvec4 b = uvec4(value * 255.0 + 0.5);
-    return b.r | (b.g << 8u) | (b.b << 16u) | (b.a << 24u);
+    return packUnorm4x8(value);
 }
 vec4 chromaVoxEncode(uint value) {
-    return vec4(value & 255u, (value >> 8u) & 255u,
-                (value >> 16u) & 255u, value >> 24u) / 255.0;
+    return unpackUnorm4x8(value);
 }
-// Match shadow_meta's source identity exactly. Retained radial depth and its
-// finite-surface payload must reconstruct cells from the same map origin.
+// The lamp and its dynamic map share the same 1/4096-block origin.
 vec3 chromaShadowMapOrigin(vec3 light) {
     vec3 relative = light - CameraOffset;
     vec3 whole = floor(relative);
@@ -69,25 +70,22 @@ ivec3 chromaVoxStorage(ivec3 voxel) {
     return voxel & (CHROMA_VOX_N - 1);
 #endif
 }
-// Physical order: X, upper five Y bits, Z, then the update phase.
-// World-coordinate wrap by 256 does not change (Y xor (Z >> 3)) & 7.
-ivec3 chromaVoxWrappedFromTexel(ivec2 pixel) {
-    int index = (pixel.x + 4096 * pixel.y) >> 2;
-    int x = index & 255;
-    int yHigh = (index >> 8) & 31;
-    int z = (index >> 13) & 255;
-    int phase = index >> 21;
-    return ivec3(x, (yHigh << 3) | (phase ^ ((z >> 3) & 7)), z);
+// Each 1024x256 phase strip holds eight groups of Y layers. X and Z
+// occupy the 2x2 gathers used by voxel_lod. The next row pair carries the
+// other Y child. Fourteen mask/plane bits plus coverage remain unchanged.
+ivec3 chromaVoxWrappedFromTexel(ivec2 p) {
+    int x=p.x&127, z=((p.y>>1)&126)|(p.y&1);
+    int phase=p.y>>8;
+    int groupY=phase^((z>>3)&7);
+    int y=((p.x>>7)<<4)|(groupY<<1)|((p.y>>1)&1);
+    return ivec3(x,y,z);
 }
 ivec2 chromaVoxTexel(ivec3 voxel) {
-    ivec3 v = chromaVoxStorage(voxel);
-#if CHROMA_STATIC_WORLD
-    return ivec2(v.x / 16 + (chromaVoxDims().x / 16) * v.z, v.y);
-#else
-    int phase = (v.y ^ (v.z >> 3)) & 7;
-    int index = CHROMA_VOX_SURFACES * (v.x + 256 * ((v.y >> 3) + 32 * (v.z + 256 * phase)));
-    return ivec2(index & 4095, index >> 12);
-#endif
+    ivec3 v=chromaVoxStorage(voxel);
+    int phase=((v.y>>1)^(v.z>>3))&7;
+    int x=v.x|((v.y&112)<<3);
+    int y=(v.z&1)|((v.y&1)<<1)|((v.z&126)<<1)|(phase<<8);
+    return ivec2(x,y);
 }
 uint chromaVoxShift(ivec3 voxel) {
 #if CHROMA_STATIC_WORLD
@@ -97,10 +95,10 @@ uint chromaVoxShift(ivec3 voxel) {
 #endif
 }
 // Static files keep their original sixteen two-bit cells per RGBA texel.
-// Dynamic cells own four surface records, adjacent in a 4096 x 16384 texture.
+// One RGBA8 texel per dynamic cell holds up to three complete axis planes.
 ivec2 chromaVoxSurfaceTexel(ivec3 voxel, int slot) {
     ivec2 pixel = chromaVoxTexel(voxel);
-    return pixel + ivec2(slot, 0); // Four-aligned groups never cross a texture row.
+    return pixel + ivec2(slot,0);
 }
 uint chromaVoxData(sampler2D volume, ivec3 voxel) {
     if (!chromaVoxContains(voxel, chromaVoxOrigin())) return 0u;
@@ -111,15 +109,71 @@ uint chromaVoxData(sampler2D volume, ivec3 voxel) {
     return chromaVoxDecode(texelFetch(volume, chromaVoxTexel(voxel), 0));
 #endif
 }
+
+// Common case: store the original finite patch verbatim. Two ordinary
+// axis planes share a 32-bit word. A half-cell spans eight sixteenths of a
+// block, so each plane's axis and intercept need only five bits.
+uint chromaFaceCode(uint record) {
+    uint oct=record&255u;
+    uint h=(record>>8u)&63u;
+    bool reverse=oct==0x70u||oct==0x07u||oct==0xeeu;
+    if(reverse)h=63u-h;
+    uint q=(h*8u+31u)/63u;
+    if(oct==0x7eu||oct==0x70u)return q;
+    if(oct==0xe7u||oct==0x07u)return 9u+q;
+    if(oct==0x77u||oct==0xeeu)return 18u+q;
+    return 31u;
+}
+uint chromaDecodeFace(uint code,uint mask) {
+    uint oct=code<9u?0x7eu:(code<18u?0xe7u:0x77u);
+    uint h=((code%9u)*63u+4u)/8u;
+    return 0x40000000u|oct|(h<<8u)|(mask<<14u);
+}
+uint chromaPackPair(uvec4 records) {
+    // At an opaque corner the three measured faces fit in fifteen bits.
+    // Bits 31:30 = 11 are reserved for these triples. A single surface
+    // or a masked pair keeps the original layout and its coverage.
+    if (records.z!=0u) {
+        if (records.x==0u) records.xy=records.yz;
+        else if (records.y==0u) records.y=records.z;
+        else if ((records.x & records.y & records.z & 0x3fffc000u)==0x3fffc000u) {
+            uint f0=chromaFaceCode(records.x);
+            uint f1=chromaFaceCode(records.y);
+            uint f2=chromaFaceCode(records.z);
+            if(max(f0,max(f1,f2))<27u)
+                return 0xc0000000u | f0 | (f1<<5u) | (f2<<10u);
+        }
+    }
+    uint a=records.x,b=records.y;
+    if(a==0u)return b;
+    if(b==0u)return a;
+    uint pa=chromaFaceCode(a),pb=chromaFaceCode(b);
+    if(pa==31u||pb==31u)return a;
+    uint m=(b>>14u)&65535u;
+    uint coarse=uint((m&0x0033u)!=0u) | (uint((m&0x00ccu)!=0u)<<1u)
+              | (uint((m&0x3300u)!=0u)<<2u) | (uint((m&0xcc00u)!=0u)<<3u);
+    return 0x80000000u|pa|(pb<<5u)|(((a>>14u)&65535u)<<10u)|(coarse<<26u);
+}
+uvec4 chromaUnpackPair(uint record) {
+    if ((record&0x80000000u)==0u) return uvec4(record,0u,0u,0u);
+    if ((record & 0x40000000u)!=0u)
+        return uvec4(chromaDecodeFace(record&31u,65535u),
+                     chromaDecodeFace((record>>5u)&31u,65535u),
+                     chromaDecodeFace((record>>10u)&31u,65535u),0u);
+    uint m=(record>>26u)&15u;
+    uint mask=((m&1u)!=0u?0x0033u:0u)|((m&2u)!=0u?0x00ccu:0u)|
+              ((m&4u)!=0u?0x3300u:0u)|((m&8u)!=0u?0xcc00u:0u);
+    return uvec4(chromaDecodeFace(record&31u,(record>>10u)&65535u),
+            chromaDecodeFace((record>>5u)&31u,mask),0u,0u);
+}
+
 uvec4 chromaVoxSurfaceData(sampler2D volume, ivec3 voxel) {
     if (!chromaVoxContains(voxel, chromaVoxOrigin())) return uvec4(0u);
 #if CHROMA_STATIC_WORLD
     return uvec4(chromaVoxData(volume, voxel), 0u, 0u, 0u);
 #else
-    return uvec4(chromaVoxDecode(texelFetch(volume, chromaVoxSurfaceTexel(voxel, 0), 0)),
-                 chromaVoxDecode(texelFetch(volume, chromaVoxSurfaceTexel(voxel, 1), 0)),
-                 chromaVoxDecode(texelFetch(volume, chromaVoxSurfaceTexel(voxel, 2), 0)),
-                 chromaVoxDecode(texelFetch(volume, chromaVoxSurfaceTexel(voxel, 3), 0)));
+    ivec2 p=chromaVoxTexel(voxel);
+    return chromaUnpackPair(packUnorm4x8(texelFetch(volume,p,0)));
 #endif
 }
 bool chromaSurfelValid(uint data) { return (data & 0x40000000u) != 0u; }
@@ -174,6 +228,10 @@ uint chromaSurfelEncode(vec3 hit, vec3 normal, ivec3 voxel, uint mask) {
             * mix(vec2(-1.0), vec2(1.0), greaterThanEqual(oct, vec2(0.0)));
     uvec2 encoded = uvec2(clamp(floor((oct * 0.5 + 0.5) * 14.0 + 0.5), 0.0, 14.0));
     uint word = encoded.x | (encoded.y << 4u);
+    // The four octahedron corners all decode to -Z. Collapse the aliases
+    // before face compression. Otherwise tiny changes of the reconstructed
+    // normal can make a cardinal pair lose its second plane.
+    if (word == 0x00u || word == 0x0eu || word == 0xe0u) word = 0xeeu;
     vec3 storedNormal = chromaSurfelNormal(word);
     float level = dot(storedNormal, anchor - cellCenter)
                 / (CHROMA_VOX_CELL * dot(abs(storedNormal), vec3(1.0))) + 0.5;
@@ -241,6 +299,7 @@ bool chromaVoxDataRayHit(uvec4 data, ivec3 voxel, vec3 rayOrigin, vec3 direction
     bool found = false;
     for (int slot = 0; slot < CHROMA_VOX_SURFACES; ++slot) {
         uint surface = data[slot];
+        if (surface == 0u) break; // Live records are packed contiguously.
         if (!chromaSurfelValid(surface) || chromaSurfelMask(surface) == 0u) continue;
         vec3 normal = chromaSurfelNormal(surface);
         int axis = chromaSurfelAxis(normal);
@@ -284,6 +343,7 @@ bool chromaVoxDataRayAny(uvec4 data, ivec3 voxel, vec3 rayOrigin, vec3 direction
     }
     for (int slot = 0; slot < CHROMA_VOX_SURFACES; ++slot) {
         uint surface = data[slot];
+        if (surface == 0u) break; // Live records are packed contiguously.
         if (!chromaSurfelValid(surface) || chromaSurfelMask(surface) == 0u) continue;
         vec3 normal = chromaSurfelNormal(surface);
         int axis = chromaSurfelAxis(normal);

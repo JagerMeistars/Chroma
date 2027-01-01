@@ -1,12 +1,14 @@
 # Chroma — player guide
 
-Coloured lights and world shadows for **Minecraft Java 26.3**. No mod is required. [Русский](README.ru.md).
+Dynamic coloured lights and shadows for **Minecraft Java 26.4.1 with Vulkan**. No mod is required. [Русский](README.ru.md).
 
 ## Install
 
-1. Download `Chroma-26.3.zip`: [stable](https://github.com/JagerMeistars/Chroma/releases/latest) or [experimental with normal maps](https://github.com/JagerMeistars/Chroma/releases/tag/26.3-experimental).
+1. [Download Chroma-26.4.1.zip](https://github.com/JagerMeistars/Chroma/releases/download/26.4.1/Chroma-26.4.1.zip) or build it from source.
 2. Put the ZIP in `minecraft/resourcepacks`, then enable **only one Chroma pack** at highest priority in **Options → Resource Packs**. Every player who wants to see the effect must enable it.
-3. Enable **Improved Transparency**. After replacing the pack, press **F3+T**.
+3. Select **Prefer Vulkan** under **Graphics API**, then enable **Improved Transparency**. After replacing the pack, press **F3+T**.
+
+The pack includes an adapter for Sodium 0.9.4. Use mipmap level 4 with anisotropic filtering disabled for the built-in height maps. Restart the client after changing the graphics API. The pack supports the vanilla atlas and the Axiom 6.2.1 layout.
 
 ## Spawn your first lamp
 
@@ -66,15 +68,16 @@ Use `Rotation` to aim a spotlight. The hemisphere always points down.
 
 ## Global settings
 
-In the **experimental version**, all settings are in **`assets/chroma/shaders/include/settings.glsl`**.
+All settings are in **`assets/chroma/shaders/include/settings.glsl`**.
 
 Extract the pack into a folder in `resourcepacks`; `pack.mcmeta` and `assets` must be directly inside it. Enable that folder **instead of the ZIP**. Open `settings.glsl` in a text editor, change the value after the setting's name, save, then press **F3+T**.
 
 | Setting | Default and effect |
 | --- | --- |
 | `CHROMA_SHADOWS_ENABLED` | `1`: shadows on; `0`: off (light passes through walls) |
-| `CHROMA_SHADOW_QUALITY` | `2`: normal; `1`: faster, coarser shadows |
-| `CHROMA_SOURCE_SIZE` | `0.35`: larger values soften shadow edges |
+| `CHROMA_LITE_TAPS` | `16` samples for soft edges. The supported range is 1 to 16 |
+| `CHROMA_LITE_RADIUS` | `0.35` blocks. Raising the radius widens the penumbra |
+| `CHROMA_LITE_SOFTNESS` | `1.0` for full softness. A value of `0.0` keeps only the centre sample |
 | `CHROMA_SHADOW_PIXELATE` | `1`: pixelated light and shadows; `0`: smooth |
 | `CHROMA_SHADOW_PIXELS_PER_BLOCK` | `16`: higher values make smaller pixels |
 | `CHROMA_NORMAL_MAPS` | `1`: texture relief on; `0`: off |
@@ -86,29 +89,48 @@ Extract the pack into a folder in `resourcepacks`; `pack.mcmeta` and `assets` mu
 | `CHROMA_FLICKER_AMOUNT` | `0.12`: hemisphere flicker; `0.0`: off |
 | `CHROMA_FLICKER_SPEED` | `0.9`: higher values make flicker faster |
 
-For more FPS, try `CHROMA_SHADOW_QUALITY 1` or turn shadows off with `CHROMA_SHADOWS_ENABLED 0`.
+For a lighter filter try `CHROMA_LITE_TAPS 8`. Check the edges in motion. Fewer samples can make visible steps.
 
-## Normal maps (experimental)
+## Model shadows
 
-Normal maps add texture relief under **Chroma lamps**. They are included for vanilla opaque and cutout block textures; partially transparent textures and downloaded player-head skins retain their usual appearance. Relief does not change block shapes.
+Up to 128 lights can move at once. Opaque mobs, items and decoration cast shadows using geometry visible in the current frame. Hidden and off-screen parts can leave an incomplete silhouette. Nearby surfaces cast weaker shadows on models to prevent dark patches. Block height maps do not affect skins.
 
-### Your own textures and models
+Block debris, smoke and other regular particles are excluded. Items flying towards the player during pickup use the standard model renderer and retain their shadows. Chroma hides the circular ground shadows beneath mobs, players and items. Disabling the pack restores the behaviour set by the Entity Shadows option.
 
-1. Keep your usual diffuse texture, for example `stone.png`. Add `stone_n.png` beside it with the **same dimensions**: an OpenGL RGB normal map; a flat normal is `(128, 128, 255)`. Block textures without a normal map get a generated one.
-2. Extract Chroma and open a terminal in that folder. With Python installed, run:
+## Height maps
+
+Separate `*_h.png` sprites in the block atlas control relief under Chroma lamps. Blocks and models use their original textures for color and coverage. Geometry determines silhouettes and shadows. Relief applies to opaque and cutout faces.
+
+Lamp color and falloff also affect first-person hands and items. Their lighting uses an approximate view-space position. In third person, opaque skin pixels are lit using the model's depth. Partially transparent surfaces retain native blending.
+
+1. Create a resource pack with `assets/minecraft/textures/block/stone_h.png` for vanilla stone. Use a grayscale PNG at the same size as the color texture. White raises the surface and black lowers it. For animated textures, paint relief across the entire sprite sheet.
+2. Run the generator from the extracted Chroma folder. It uses Python with Pillow, Minecraft 26.4.1 installed in Prism Launcher, and the official Minecraft version JSON. List your active packs using `--pack` from lowest to highest priority, including Chroma and the height map pack.
+
+```shell
+python -m pip install Pillow
+python tools/height_atlas.py --client-jar minecraft-26.4.1-client.jar --client-metadata minecraft-26.4.1.json --pack Chroma-26.4.1.zip --pack MyHeights.zip --mip 4 --output MyHeights-Lookup.zip
+```
+
+3. Enable `MyHeights-Lookup.zip` above the listed packs and keep the source `*_h.png` pack enabled. The generated ZIP contains sprite coordinates in the shared atlas and animation metadata when a height map follows an animated texture.
+
+Match the game's mipmap setting with `--mip`. With anisotropic filtering enabled, pass `maxAnisotropyBit` from `options.txt` with `--anisotropy-bit`. Use 0 for other filters. Rebuild the table and reload resources after changing the selected packs, filtering settings, or texture dimensions. Pass `--prism` if Prism Launcher is installed in another directory.
+
+The shader estimates slope from neighboring height texels. Surfaces without `*_h.png` use their geometric normals. Adjust relief with `CHROMA_NORMAL_STRENGTH` or switch it off with `CHROMA_NORMAL_MAPS 0`.
+
+### Bundled vanilla set
+
+`Chroma-26.4.1.zip` includes 1,236 block height maps and a lookup for two atlas layouts. Recheck relief after adding other sprites or changing the filtering settings.
+
+The generator estimates height from local changes in texture brightness. It keeps cutouts and animation frames and skips empty, uniform and partially transparent sprites. Run the command below in the [source project](BUILD-26.4.1.md) root to build the ZIP in `dist`.
 
 ```shell
 python -m pip install numpy Pillow
-python tools/normal_maps.py --source MyPack --output MyPack-Chroma
+python tools/build.py --vanilla-heights --client-jar minecraft-26.4.1-client.jar --client-metadata minecraft-26.4.1.json
 ```
-
-3. Put `MyPack-Chroma` in `resourcepacks`, enable it **above Chroma**, then press **F3+T**. Keep the original pack for later edits; convert it again after changes.
-
-The converter is included in the Chroma ZIP. For JSON models with their own geometry, align UV boundaries to whole pixels of the original texture; rotated and mirrored UVs are supported. Flat items whose shapes Minecraft generates from texture transparency keep their original textures and silhouettes, without relief.
 
 ## Optional flashlight
 
-Copy the [`datapacks/chroma_flashlight`](https://github.com/JagerMeistars/Chroma/tree/main/datapacks/chroma_flashlight) folder from the repository into your world's `datapacks` folder, then run as a player:
+Put `Chroma-Flashlight-Test-26.4.zip` in your world's `datapacks` folder, then run as a player:
 
 ```mcfunction
 /reload

@@ -5,62 +5,66 @@
 #include <chroma:shadows.glsl>
 
 uniform sampler2D MatDecSampler;
-uniform sampler2D PreviousShadowSampler;
+uniform sampler2D JobsSampler;
+uniform sampler2D ConeSampler;
+bool outsideCone(vec3 dir,int index) {
+    vec4 cone=texelFetch(ConeSampler,ivec2(index,2),0);
+    return cone.a>0.0 && dot(cone.xyz*2.0-1.0,dir)<cone.a*2.0-1.0;
+}
 uniform sampler2D CurrentShadowMetaSampler;
-uniform sampler2D PreviousShadowMetaSampler;
-uniform sampler2D VoxelMetaSampler;
 layout(location = 0) out vec4 fragColor;
 
-// Source-space radial distances: quality-sized maps, 16 columns x 8 rows.
+// Per-source directional depths. The atlas stores 8 or 16 columns.
 // texelFetch consumers must fold octahedral seams before addressing a neighbour.
-vec3 chromaShadowOctDecode(vec2 point) {
-    vec3 direction = vec3(point, 1.0 - abs(point.x) - abs(point.y));
-    if (direction.z < 0.0) {
-        vec2 signs = vec2(direction.x >= 0.0 ? 1.0 : -1.0,
-                          direction.y >= 0.0 ? 1.0 : -1.0);
-        direction.xy = (1.0 - abs(direction.yx)) * signs;
-    }
-    return normalize(direction);
+ivec2 chromaShadowSeam(ivec2 p, int n) {
+    if (p.x < 0) { p.x = -p.x - 1; p.y = n - 1 - p.y; }
+    if (p.x >= n) { p.x = 2*n - 1 - p.x; p.y = n - 1 - p.y; }
+    if (p.y < 0) { p.y = -p.y - 1; p.x = n - 1 - p.x; }
+    if (p.y >= n) { p.y = 2*n - 1 - p.y; p.x = n - 1 - p.x; }
+    return p;
 }
-
 void main() {
     ivec2 pixel = ivec2(gl_FragCoord.xy);
-    if (any(greaterThanEqual(pixel, ivec2(16, 8) * CHROMA_SHADOW_MAP_SIZE))) discard;
-    int lamp = pixel.x / CHROMA_SHADOW_MAP_SIZE + (pixel.y / CHROMA_SHADOW_MAP_SIZE) * 16;
+    int count=int(chromaMdBits(MatDecSampler,42));
+    int n=chromaMapCapacity(count);
+    int columns=count<=CHROMA_HIGH_UP_TO ? 8 : 16;
+    ivec2 at=pixel/(n+2);
+    if(at.x>=columns) { fragColor=vec4(0.0); return; }
+    int lamp=at.x+columns*at.y;
+    if(lamp>=count) discard;
+    // Every active tile is live. A tracked tile can only be reused after the
+    // geometry, window, quantized origin and radius have all been checked.
+    if (count>=CHROMA_TRACK_FROM && texelFetch(JobsSampler,ivec2(lamp,0),0).r<0.5) discard;
     int base = lamp * 8;
     if (lamp >= CHROMA_LAMPS
             || chromaVoxDecode(texelFetch(CurrentShadowMetaSampler, ivec2(base + 7, 0), 0)) != 1u) {
         fragColor = chromaVoxEncode(0u);
         return;
     }
-    // Depth and payload must refresh together, after this frame's voxel LOD.
-#if CHROMA_STATIC_WORLD || CHROMA_SHADOW_REFRESH_FRAMES != 1
-    bool unchanged = true;
-    for (int field = 0; field < 8; ++field) {
-        uint current = chromaVoxDecode(texelFetch(CurrentShadowMetaSampler, ivec2(base + field, 0), 0));
-        uint previous = chromaVoxDecode(texelFetch(PreviousShadowMetaSampler, ivec2(base + field, 0), 0));
-        unchanged = unchanged && current == previous;
-    }
-#if !CHROMA_STATIC_WORLD
-    // ponytail: observed-world geometry refreshes each source at least every
-    // eight frames; moved/new sources bypass this bounded update delay.
-    uint frame = chromaVoxDecode(texelFetch(VoxelMetaSampler, ivec2(4, 0), 0));
-    unchanged = unchanged && ((frame + uint(lamp)) % uint(CHROMA_SHADOW_REFRESH_FRAMES)) != 0u;
-#endif
-    if (unchanged) {
-        fragColor = texelFetch(PreviousShadowSampler, pixel, 0);
+    float radius = uintBitsToFloat(chromaVoxDecode(texelFetch(CurrentShadowMetaSampler, ivec2(base + 6, 0), 0)));
+    // Shrink work, never the slot pitch. Keep the folded one-texel border.
+    ivec2 local=pixel-at*(n+2);
+    n=chromaRadialTile(count,radius,n);
+    if(any(greaterThanEqual(local,ivec2(n+2))))discard;
+    ivec2 face=chromaShadowSeam(local-1,n);
+    // Both folded coordinates are odd multiples of 1/n. Unfold in integers
+    // so that every equatorial ray stays exactly on its coordinate plane.
+    ivec2 ab=2*face+1-n;
+    int c=n-abs(ab.x)-abs(ab.y);
+    if(c<0)ab=sign(ab)*(n-abs(ab.yx));
+    vec3 direction=normalize(vec3(ab,c));
+    if(count<CHROMA_TRACK_FROM && outsideCone(direction,lamp)) {
+        fragColor=vec4(1.0,1.0,0.0,0.0);
         return;
     }
-#endif
-    vec2 oct = (vec2(pixel & ivec2(CHROMA_SHADOW_MAP_SIZE - 1)) + 0.5)
-             / float(CHROMA_SHADOW_MAP_SIZE) * 2.0 - 1.0;
-    vec3 direction = chromaShadowOctDecode(oct);
-    vec3 light = transpose(chromaMdRot(MatDecSampler, 0))
-               * chromaMdLampEyeOf(MatDecSampler, lamp);
-#if !CHROMA_STATIC_WORLD
-    light = chromaShadowMapOrigin(light);
-#endif
-    float radius = uintBitsToFloat(chromaVoxDecode(texelFetch(CurrentShadowMetaSampler, ivec2(base + 6, 0), 0)));
+    vec3 light=chromaMapPosition(MatDecSampler,lamp);
     float distanceToBlocker = chromaTraceDistance(light, light + direction * radius);
-    fragColor = chromaVoxEncode(floatBitsToUint(clamp(distanceToBlocker, 0.0, radius)));
+    // R and G hold UNORM16 depth relative to radius. 65535 denotes no hit.
+    // Octahedral x/y on even N tiles are odd multiples of 1/N. They fit in
+    // seven bits per axis, so B and A store exact direction and hemisphere.
+    float l1=dot(abs(direction),vec3(1.0));
+    int q=distanceToBlocker>=radius-0.001 ? 65535 :
+          int(round(clamp(distanceToBlocker*l1/max(radius*1.75,0.000001),0.0,1.0)*65535.0));
+    ivec2 xy=(ab+n)>>1;
+    fragColor=vec4(q>>8,q&255,xy.x,xy.y+(direction.z<0.0 ? 128:0))/255.0;
 }

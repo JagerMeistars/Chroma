@@ -3,7 +3,8 @@
 // Callers provide InDepthSampler/CatalogSampler and conditional MainColorSampler,
 // plus auto_read.glsl and voxel_space.glsl. Keep native depth support identical
 // in the current-frame cache; consumers retain full-footprint vacancy proofs.
-bool evidencePixel(ivec2 p, ivec2 size) {
+bool chromaWorldEvidence(ivec2 p, ivec2 size, out bool covered) {
+    covered = false;
     if (any(lessThan(p, ivec2(2))) || any(greaterThanEqual(p, size - 2))) return false;
     if (chromaAutoHeaderPixel(p, size)) return false;
     #if !CHROMA_STATIC_WORLD && (CHROMA_PARTICLE_DEPTH_MASK || (CHROMA_ENTITY_SHADOWS != 1 && CHROMA_TRANSPARENT_DEPTH_MASK))
@@ -12,15 +13,29 @@ bool evidencePixel(ivec2 p, ivec2 size) {
     // Opaque particles preserve RGB/depth and mark only their unused alpha.
     // Sky alpha can also be zero: actual zero-depth sky remains valid vacancy.
     if (metadataAlpha < 0.5 / 255.0 &&
-        texelFetch(InDepthSampler, p, 0).r > 0.000001) return false;
+        texelFetch(InDepthSampler, p, 0).r > 0.000001) {
+        covered = true;
+        return false;
+    }
     #endif
     #if CHROMA_ENTITY_SHADOWS != 1 && CHROMA_TRANSPARENT_DEPTH_MASK
     // Entity depth still belongs to a receiver. It supplies neither a caster
     // nor evidence that cached geometry behind it has become empty.
-    if (int(floor(metadataAlpha * 255.0 + 0.5)) == 1) return false;
+    if (chromaEntityShadowTag(metadataAlpha)) {
+        covered = true;
+        return false;
+    }
     #endif
     #endif
+#ifdef CHROMA_EVIDENCE_BOUND
+    if (p.y < size.y-4-3*(lastPacket/chromaAutoColumns(size))) return true;
+#endif
     return !chromaCatalogHas(CatalogSampler, chromaRawAddressAtPixel(p, size));
+}
+
+bool evidencePixel(ivec2 p, ivec2 size) {
+    bool covered;
+    return chromaWorldEvidence(p, size, covered);
 }
 
 vec3 eyeAt(ivec2 p, float depth, mat4 inverseProjection, ivec2 size) {

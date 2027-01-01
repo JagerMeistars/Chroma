@@ -20,9 +20,12 @@ void main() {
 #endif
     vec2 uv = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
     gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);
-    // One fragment now owns one cell. Decode draw-constant state only at the
-    // fullscreen triangle's vertices, rather than sixteen million times.
+    // Supply the shared camera window to both occupancy levels.
     cameraValid = chromaMdValid(MatDecSampler, 0) ? 1 : 0;
+    if (cameraValid == 0) {
+        gl_Position = vec4(2.0,2.0,2.0,1.0);
+        return;
+    }
     cameraProj = mat4(0.0);
     cameraInvProj = mat4(0.0);
     cameraRot = mat3(1.0);

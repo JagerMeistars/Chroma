@@ -15,7 +15,7 @@ TRANSPORT_INCLUDES = {'auto_transport.glsl': '#ifndef CHROMA_AUTO_TRANSPORT_GLSL
 def main():
     parser=ArgumentParser(description=__doc__)
     parser.add_argument('--output',type=Path,default=ROOT)
-    parser.add_argument('--client-jar',type=Path,default=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    parser.add_argument('--client-jar',type=Path,default=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
     args=parser.parse_args()
     with ZipFile(args.client_jar) as jar:
         for name in ['entity','item']:

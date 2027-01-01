@@ -1,6 +1,6 @@
 """CPU/native-asset marker identity checks; no GLSL execution or game launch.
 
-Requires NumPy, Pillow and the installed Minecraft 26.3 JAR. Tests include the
+Requires NumPy, Pillow and the installed Minecraft 26.4 JAR. Tests include the
 real light-blue wool atlas-border collision, complete codes and GUI exclusion.
 """
 from argparse import ArgumentParser
@@ -24,7 +24,7 @@ OFFSETS = np.array([[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]], dtype=np.float32)
 
 
 def stencil(pixels, xy, mip_levels):
-    # Native 26.3 Stitcher pads every sprite by at least 1 << mip_levels.
+    # The vanilla Stitcher pads every sprite by at least 1 << mip_levels.
     # textureLod(..., 0) reads the original pixels, regardless of other mips.
     padding = 1 << mip_levels
     padded = np.pad(pixels, ((padding, padding), (padding, padding), (0, 0)), mode='edge')
@@ -55,7 +55,7 @@ def rgba(data):
 def main():
     parser = ArgumentParser(description=__doc__)
     parser.add_argument('--client-jar', type=Path, default=Path(os.environ.get('APPDATA', '.')) /
-                        'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+                        'PrismLauncher/libraries/com/mojang/minecraft/26.4/minecraft-26.4-client.jar')
     args = parser.parse_args()
     marker_cases = 0
     with ZipFile(args.client_jar) as jar:

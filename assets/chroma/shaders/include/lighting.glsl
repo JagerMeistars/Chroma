@@ -12,8 +12,7 @@
 #define MATDEC_LAMP(k) (128 + (k) * 16)
 
 uint chromaMdBits(sampler2D md, int i) {
-    uvec4 b = uvec4(texelFetch(md, ivec2(i, 0), 0) * 255.0 + 0.5);
-    return b.r | (b.g << 8) | (b.b << 16) | (b.a << 24);
+    return packUnorm4x8(texelFetch(md, ivec2(i, 0), 0));
 }
 float chromaMdFloat(sampler2D md, int i) { return uintBitsToFloat(chromaMdBits(md, i)); }
 bool chromaMdValid(sampler2D md, int base) { return chromaMdBits(md, base) == 1u; }
@@ -42,3 +41,9 @@ vec3 chromaMdLampFacingOf(sampler2D md, int k) {
 }
 
 float chromaMdRenderIntensity(sampler2D md, int k) { return chromaMdFloat(md, MATDEC_LAMP(k) + 12); }
+
+// Last three words of a record hold its quantized shadow origin in camera-relative world coordinates.
+vec3 chromaMapPosition(sampler2D md,int k) {
+    int i=MATDEC_LAMP(k);
+    return vec3(chromaMdFloat(md,i+13),chromaMdFloat(md,i+14),chromaMdFloat(md,i+15));
+}

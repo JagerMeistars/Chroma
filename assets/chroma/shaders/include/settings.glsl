@@ -7,10 +7,40 @@
 
 // Shadows / Тени: 0 off / выкл., 1 on / вкл.
 #define CHROMA_SHADOWS_ENABLED 1
-// 1 faster / быстрее (64x64, 8 samples); 2 normal / обычное (128x128, 16).
-#define CHROMA_SHADOW_QUALITY 2
-// Larger source = softer shadows / Больше источник = мягче тени.
-#define CHROMA_SOURCE_SIZE 0.35
+// Lighting only. Scene colour, depth, particles, glow and the hand stay native.
+// Шаг сетки влияет только на свет. Значение 1 даёт полный расчёт.
+// Если нужен полный расчёт, задайте CHROMA_NATIVE_UP_TO от 1 до 128.
+// Стандартная сетка освещения при 1–2 лампах 2×2, при 3–8 лампах 2×3,
+// при 9–16 лампах 3×3, при 17–47 лампах 4×4, далее 5×5. Цвет остаётся исходным.
+#define CHROMA_NATIVE_UP_TO 0
+#define CHROMA_FEW_MAX 2
+#define CHROMA_FEW_STRIDE 2
+#define CHROMA_DETAIL_MAX 8
+#define CHROMA_LIGHT_SCALE 2
+#define CHROMA_LIGHT_SCALE_Y 3
+#define CHROMA_MID_STRIDE 4
+#define CHROMA_DENSE_FROM 48
+#define CHROMA_DENSE_SCALE 5
+
+// Source radius, penumbra weight, filter taps and the first dense-only count.
+// Model silhouettes use native depth. Their shading follows the light grid.
+// Радиус излучателя в блоках, сила полутени 0..1 и число проб 1..16.
+// В Soft фильтр ближних источников работает и при 128 лампах.
+// При 17–32 источниках вдали от камеры полутень постепенно упрощается.
+// Полный фильтр сохраняется в пределах 8 блоков. Переход заканчивается на 13 блоках.
+#define CHROMA_LITE_RADIUS 0.35
+#define CHROMA_LITE_SOFTNESS 1.0
+#define CHROMA_LITE_TAPS 16
+#define CHROMA_LITE_LIMIT 129
+
+// 1..16 lamps normally get 128² rays, then 64². At 33 or more, limit
+// angular density by light radius while keeping each atlas slot fixed.
+// С 33 ламп размер активной области зависит от дальности света.
+// 8 направлений на блок дальности. Размер чётный, от 24 до 64.
+#define CHROMA_HIGH_UP_TO 16
+#define CHROMA_HIGH_RES 128
+#define CHROMA_RAYS_PER_BLOCK 8.0
+
 // Pixelated light and shadows / Пикселизация света и теней.
 #define CHROMA_SHADOW_PIXELATE 1
 #define CHROMA_SHADOW_PIXELS_PER_BLOCK 16
@@ -56,13 +86,5 @@
 #define SPOT_WIDE_COS_OUTER 0.74
 // Hemisphere edge softness: higher = softer / Мягкость края полусферы: больше = мягче.
 #define DOME_EDGE 0.25
-
-// Advanced shadows / Дополнительные настройки теней.
-// 0 follows quality / по качеству; 8 or 16 fixes the filter sample count.
-#define CHROMA_FILTER_SAMPLES_OVERRIDE 0
-// 1 immediate / каждый кадр; 8 staggered / по очереди за 8 кадров.
-#define CHROMA_SHADOW_REFRESH_FRAMES 1
-// Experimental adaptive filtering / Экспериментальная адаптивная фильтрация.
-#define CHROMA_ADAPTIVE_SHADOWS 0
 
 #endif

@@ -27,19 +27,18 @@
     },
     "tile_masks": {
       "width": 512,
-      "height": 72,
+      "height": 217,
       "persistent": true
     },
     "swap": {},
-    "surface_normal": {},
     "voxel": {
-      "width": 4096,
-      "height": 16384,
+      "width": 1024,
+      "height": 2048,
       "persistent": true
     },
     "voxel_history": {
-      "width": 4096,
-      "height": 16384,
+      "width": 1024,
+      "height": 2048,
       "persistent": true
     },
     "voxel_meta": {
@@ -53,23 +52,18 @@
       "persistent": true
     },
     "voxel_lod1": {
-      "width": 1024,
-      "height": 128,
-      "persistent": true
-    },
-    "voxel_lod2": {
       "width": 256,
       "height": 64,
       "persistent": true
     },
-    "shadow_map": {
-      "width": 2048,
-      "height": 1024,
+    "voxel_lod2": {
+      "width": 64,
+      "height": 32,
       "persistent": true
     },
-    "shadow_map_history": {
-      "width": 2048,
-      "height": 1024,
+    "shadow_map": {
+      "width": 1056,
+      "height": 528,
       "persistent": true
     },
     "shadow_meta": {
@@ -77,28 +71,59 @@
       "height": 1,
       "persistent": true
     },
-    "shadow_meta_history": {
+    "light_bounds": {
+      "width": 128,
+      "height": 3
+    },
+    "irradiance": {},
+    "penumbra": {
+      "width": 1056,
+      "height": 528,
+      "persistent": true
+    },
+    "bands": {
+      "width": 512,
+      "height": 5
+    },
+    "changed": {
+      "width": 128,
+      "height": 128,
+      "persistent": true
+    },
+    "changes": {
+      "width": 128,
+      "height": 1,
+      "persistent": true
+    },
+    "shadow_jobs": {
+      "width": 128,
+      "height": 1,
+      "persistent": true
+    },
+    "shadow_history": {
       "width": 1024,
       "height": 1,
       "persistent": true
     },
-    "shadow_surface": {
-      "width": 2048,
-      "height": 1024,
+    "clear_depth": {
+      "width": 512,
+      "height": 512,
       "persistent": true
     },
-    "vacancy_depth": {
-      "width": 256,
-      "height": 256
+    "actor_rows": {
+      "width": 2,
+      "height": 512,
+      "persistent": true
     },
-    "light_bounds": {
-      "width": 128,
-      "height": 1
+    "shadow_world": {
+      "width": 1056,
+      "height": 528,
+      "persistent": true
     }
   },
   "passes": [
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_catalog",
       "inputs": [
         {
@@ -109,7 +134,7 @@
       "output": "catalog"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_counts",
       "inputs": [
         {
@@ -120,7 +145,7 @@
       "output": "counts"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_indices",
       "inputs": [
         {
@@ -135,7 +160,7 @@
       "output": "indices"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_colors",
       "inputs": [
         {
@@ -150,7 +175,7 @@
       "output": "colorcache"
     },
     {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "minecraft:core/screentriangle",
       "fragment_shader": "chroma:post/auto_decode",
       "inputs": [
         {
@@ -179,13 +204,22 @@
         {
           "sampler_name": "Scene",
           "target": "minecraft:main"
+        },
+        {
+          "sampler_name": "InDepth",
+          "target": "minecraft:main",
+          "use_depth_buffer": true
+        },
+        {
+          "sampler_name": "Catalog",
+          "target": "catalog"
         }
       ],
       "output": "light_bounds"
     },
     {
       "vertex_shader": "chroma:post/shade",
-      "fragment_shader": "chroma:post/tile_masks",
+      "fragment_shader": "chroma:post/bands",
       "inputs": [
         {
           "sampler_name": "MatDec",
@@ -196,39 +230,42 @@
           "target": "light_bounds"
         }
       ],
+      "output": "bands"
+    },
+    {
+      "vertex_shader": "minecraft:core/screentriangle",
+      "fragment_shader": "chroma:post/tile_masks",
+      "inputs": [
+        {
+          "sampler_name": "Bands",
+          "target": "bands"
+        }
+      ],
       "output": "tile_masks"
     },
     {
-      "vertex_shader": "chroma:post/voxel_update",
-      "fragment_shader": "chroma:post/surface_normal",
+      "vertex_shader": "chroma:post/clear_depth",
+      "fragment_shader": "chroma:post/clear_depth",
       "inputs": [
+        {
+          "sampler_name": "InDepth",
+          "target": "minecraft:main",
+          "use_depth_buffer": true
+        },
+        {
+          "sampler_name": "MainColor",
+          "target": "minecraft:main"
+        },
         {
           "sampler_name": "MatDec",
           "target": "matdec"
-        },
-        {
-          "sampler_name": "Meta",
-          "target": "voxel_meta_history"
-        },
-        {
-          "sampler_name": "InDepth",
-          "target": "minecraft:main",
-          "use_depth_buffer": true
-        },
-        {
-          "sampler_name": "MainColor",
-          "target": "minecraft:main"
-        },
-        {
-          "sampler_name": "Catalog",
-          "target": "catalog"
         }
       ],
-      "output": "surface_normal"
+      "output": "clear_depth"
     },
     {
       "vertex_shader": "chroma:post/shadow_pass",
-      "fragment_shader": "chroma:post/vacancy_depth",
+      "fragment_shader": "chroma:post/actor_rows",
       "inputs": [
         {
           "sampler_name": "InDepth",
@@ -236,15 +273,11 @@
           "use_depth_buffer": true
         },
         {
-          "sampler_name": "MainColor",
-          "target": "minecraft:main"
-        },
-        {
-          "sampler_name": "Catalog",
-          "target": "catalog"
+          "sampler_name": "Clearance",
+          "target": "clear_depth"
         }
       ],
-      "output": "vacancy_depth"
+      "output": "actor_rows"
     },
     {
       "vertex_shader": "chroma:post/voxel_phase",
@@ -264,10 +297,6 @@
           "use_depth_buffer": true
         },
         {
-          "sampler_name": "SurfaceNormal",
-          "target": "surface_normal"
-        },
-        {
           "sampler_name": "MainColor",
           "target": "minecraft:main"
         },
@@ -280,8 +309,8 @@
           "target": "catalog"
         },
         {
-          "sampler_name": "VacancyDepth",
-          "target": "vacancy_depth"
+          "sampler_name": "Clearance",
+          "target": "clear_depth"
         }
       ],
       "output": "voxel"
@@ -351,7 +380,72 @@
       "output": "shadow_meta"
     },
     {
-      "vertex_shader": "chroma:post/shadow_pass",
+      "vertex_shader": "chroma:post/change_rows",
+      "fragment_shader": "chroma:post/changed",
+      "inputs": [
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
+        {
+          "sampler_name": "Cell",
+          "target": "voxel"
+        },
+        {
+          "sampler_name": "OldCell",
+          "target": "voxel_history"
+        },
+        {
+          "sampler_name": "Window",
+          "target": "voxel_meta_history"
+        }
+      ],
+      "output": "changed"
+    },
+    {
+      "vertex_shader": "chroma:post/change_rows",
+      "fragment_shader": "chroma:post/changes",
+      "inputs": [
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
+        {
+          "sampler_name": "Changed",
+          "target": "changed"
+        }
+      ],
+      "output": "changes"
+    },
+    {
+      "vertex_shader": "chroma:post/change_rows",
+      "fragment_shader": "chroma:post/shadow_jobs",
+      "inputs": [
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
+        {
+          "sampler_name": "Flags",
+          "target": "changes"
+        },
+        {
+          "sampler_name": "Current",
+          "target": "shadow_meta"
+        },
+        {
+          "sampler_name": "Prior",
+          "target": "shadow_history"
+        },
+        {
+          "sampler_name": "Window",
+          "target": "voxel_meta_history"
+        }
+      ],
+      "output": "shadow_jobs"
+    },
+    {
+      "vertex_shader": "chroma:post/map_rows",
       "fragment_shader": "chroma:post/shadow_map",
       "inputs": [
         {
@@ -359,20 +453,8 @@
           "target": "matdec"
         },
         {
-          "sampler_name": "PreviousShadow",
-          "target": "shadow_map_history"
-        },
-        {
           "sampler_name": "CurrentShadowMeta",
           "target": "shadow_meta"
-        },
-        {
-          "sampler_name": "PreviousShadowMeta",
-          "target": "shadow_meta_history"
-        },
-        {
-          "sampler_name": "VoxelMeta",
-          "target": "voxel_meta"
         },
         {
           "sampler_name": "Voxel",
@@ -385,33 +467,105 @@
         {
           "sampler_name": "VoxelLod2",
           "target": "voxel_lod2"
+        },
+        {
+          "sampler_name": "Cone",
+          "target": "light_bounds"
+        },
+        {
+          "sampler_name": "Jobs",
+          "target": "shadow_jobs"
+        }
+      ],
+      "output": "shadow_world"
+    },
+    {
+      "vertex_shader": "chroma:post/actor_merge",
+      "fragment_shader": "chroma:post/actor_merge",
+      "inputs": [
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
+        {
+          "sampler_name": "World",
+          "target": "shadow_world"
+        },
+        {
+          "sampler_name": "Rows",
+          "target": "actor_rows"
+        },
+        {
+          "sampler_name": "InDepth",
+          "target": "minecraft:main",
+          "use_depth_buffer": true
+        },
+        {
+          "sampler_name": "Clearance",
+          "target": "clear_depth"
+        },
+        {
+          "sampler_name": "MainColor",
+          "target": "minecraft:main"
         }
       ],
       "output": "shadow_map"
     },
     {
-      "vertex_shader": "chroma:post/shadow_pass",
-      "fragment_shader": "chroma:post/shadow_surface",
+      "vertex_shader": "chroma:post/penumbra",
+      "fragment_shader": "chroma:post/penumbra",
       "inputs": [
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
         {
           "sampler_name": "Shadow",
           "target": "shadow_map"
+        },
+        {
+          "sampler_name": "World",
+          "target": "shadow_world"
+        }
+      ],
+      "output": "penumbra"
+    },
+    {
+      "vertex_shader": "chroma:post/irradiance",
+      "fragment_shader": "chroma:post/irradiance",
+      "inputs": [
+        {
+          "sampler_name": "In",
+          "target": "minecraft:main"
+        },
+        {
+          "sampler_name": "InDepth",
+          "target": "minecraft:main",
+          "use_depth_buffer": true
+        },
+        {
+          "sampler_name": "Color",
+          "target": "colorcache"
         },
         {
           "sampler_name": "MatDec",
           "target": "matdec"
         },
         {
-          "sampler_name": "CurrentShadowMeta",
-          "target": "shadow_meta"
+          "sampler_name": "Tile",
+          "target": "tile_masks"
         },
         {
-          "sampler_name": "PreviousShadowMeta",
-          "target": "shadow_meta_history"
+          "sampler_name": "Catalog",
+          "target": "catalog"
         },
         {
-          "sampler_name": "VoxelMeta",
-          "target": "voxel_meta"
+          "sampler_name": "Shadow",
+          "target": "shadow_map"
+        },
+        {
+          "sampler_name": "Penumbra",
+          "target": "penumbra"
         },
         {
           "sampler_name": "Voxel",
@@ -420,12 +574,60 @@
         {
           "sampler_name": "VoxelLod1",
           "target": "voxel_lod1"
+        },
+        {
+          "sampler_name": "VoxelLod2",
+          "target": "voxel_lod2"
+        },
+        {
+          "sampler_name": "World",
+          "target": "shadow_world"
         }
       ],
-      "output": "shadow_surface"
+      "output": "irradiance"
     },
     {
-      "vertex_shader": "chroma:post/shade",
+      "vertex_shader": "chroma:post/irradiance_dense",
+      "fragment_shader": "chroma:post/irradiance_dense",
+      "inputs": [
+        {
+          "sampler_name": "In",
+          "target": "minecraft:main"
+        },
+        {
+          "sampler_name": "InDepth",
+          "target": "minecraft:main",
+          "use_depth_buffer": true
+        },
+        {
+          "sampler_name": "Color",
+          "target": "colorcache"
+        },
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
+        },
+        {
+          "sampler_name": "Tile",
+          "target": "tile_masks"
+        },
+        {
+          "sampler_name": "Catalog",
+          "target": "catalog"
+        },
+        {
+          "sampler_name": "Shadow",
+          "target": "shadow_map"
+        },
+        {
+          "sampler_name": "Penumbra",
+          "target": "penumbra"
+        }
+      ],
+      "output": "irradiance"
+    },
+    {
+      "vertex_shader": "chroma:post/lit_only",
       "fragment_shader": "chroma:post/shade",
       "inputs": [
         {
@@ -454,27 +656,34 @@
           "target": "catalog"
         },
         {
-          "sampler_name": "Surface",
-          "target": "shadow_surface"
-        },
-        {
           "sampler_name": "Shadow",
           "target": "shadow_map"
         },
         {
-          "sampler_name": "Voxel",
-          "target": "voxel"
-        },
-        {
-          "sampler_name": "VoxelLod1",
-          "target": "voxel_lod1"
+          "sampler_name": "Irradiance",
+          "target": "irradiance"
         },
         {
           "sampler_name": "LightBounds",
           "target": "light_bounds"
+        },
+        {
+          "sampler_name": "Penumbra",
+          "target": "penumbra"
         }
       ],
       "output": "swap"
+    },
+    {
+      "vertex_shader": "chroma:post/shadow_pass",
+      "fragment_shader": "chroma:post/copy",
+      "inputs": [
+        {
+          "sampler_name": "In",
+          "target": "shadow_meta"
+        }
+      ],
+      "output": "shadow_history"
     },
     {
       "vertex_shader": "chroma:post/voxel_phase",
@@ -507,34 +716,16 @@
       "output": "voxel_meta_history"
     },
     {
-      "vertex_shader": "chroma:post/shadow_pass",
-      "fragment_shader": "chroma:post/copy",
-      "inputs": [
-        {
-          "sampler_name": "In",
-          "target": "shadow_map"
-        }
-      ],
-      "output": "shadow_map_history"
-    },
-    {
-      "vertex_shader": "chroma:post/shadow_pass",
-      "fragment_shader": "chroma:post/copy",
-      "inputs": [
-        {
-          "sampler_name": "In",
-          "target": "shadow_meta"
-        }
-      ],
-      "output": "shadow_meta_history"
-    },
-    {
-      "vertex_shader": "minecraft:core/screenquad",
+      "vertex_shader": "chroma:post/compose",
       "fragment_shader": "chroma:post/copy",
       "inputs": [
         {
           "sampler_name": "In",
           "target": "swap"
+        },
+        {
+          "sampler_name": "MatDec",
+          "target": "matdec"
         }
       ],
       "output": "minecraft:main"

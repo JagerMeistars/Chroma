@@ -1,9 +1,6 @@
 #ifndef CHROMA_ENTITY_SHADOW
 #define CHROMA_ENTITY_SHADOW
 #if !CHROMA_STATIC_WORLD && CHROMA_ENTITY_SHADOWS == 2 && CHROMA_TRANSPARENT_DEPTH_MASK
-bool chromaEntityShadowTag(float alpha) {
-    return int(floor(alpha * 255.0 + 0.5)) == 1;
-}
 // -1: inaccessible; 0: no scene evidence; 1: visible native-depth sample.
 int chromaEntityProbe(vec4 clip, ivec2 size, out vec3 projected,
                       out ivec2 pixel, out float depth) {

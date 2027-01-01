@@ -33,7 +33,9 @@ def read_marker_png(path):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root',type=Path,default=ROOT)
-    parser.add_argument('--client-jar',type=Path,default=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.3/minecraft-26.3-client.jar')
+    installed_client=Path(os.environ['APPDATA'])/'PrismLauncher/libraries/com/mojang/minecraft/26.4.1/minecraft-26.4.1-client.jar'
+    default_client=installed_client if installed_client.is_file() else ROOT/'audit/minecraft-26.4.1-client.jar'
+    parser.add_argument('--client-jar',type=Path,default=default_client)
     parser.add_argument('--sodium-jar',type=Path,help='Installed Sodium JAR supplying adapter includes')
     parser.add_argument('--source',type=Path)
     parser.add_argument('--source-manifest',type=Path)
@@ -85,61 +87,17 @@ def main():
         if sodium_files!=expected_sodium:errors.append(f'Unexpected Sodium overrides: {sodium_files^expected_sodium}')
     mcfiles={p.relative_to(root/'assets/minecraft').as_posix() for p in (root/'assets/minecraft').rglob('*') if p.is_file()}
     allowed={'post_effect/end_of_frame.json','atlases/items.json'}|{f'shaders/core/{name}.{stage}' for name in ('item','entity','position_color') for stage in ('vsh','fsh')}
-    if shadow_build: allowed.update(('shaders/core/integrate_depth.fsh', 'shaders/core/position_tex_color.fsh', 'shaders/core/particle.fsh', 'shaders/core/oit_composite.fsh', 'shaders/core/rendertype_lines.vsh', 'shaders/core/rendertype_lines.fsh'))
-    if (root/'assets/chroma/shaders/include/normal_config.glsl').is_file():
+    if shadow_build:
+        allowed.update(('shaders/core/integrate_depth.fsh', 'shaders/core/position_tex_color.fsh',
+                        'shaders/core/particle.fsh', 'shaders/core/oit_composite.fsh',
+                        'shaders/core/rendertype_lines.vsh', 'shaders/core/rendertype_lines.fsh',
+                        'shaders/core/rendertype_entity_shadow.vsh'))
+    if (root/'assets/chroma/shaders/include/height_atlas.glsl').is_file():
         allowed.update(f'shaders/core/{name}.{stage}' for name in ('terrain','block') for stage in ('vsh','fsh'))
-        allowed.update(('shaders/core/particle.vsh','shaders/core/position_tex_color.vsh'))
-        manifest_path=root/'assets/chroma/normal_maps.json'
-        if not manifest_path.is_file():
-            errors.append('Missing generated normal-map manifest')
-        else:
-            from normal_maps import is_vanilla_material
-            manifest=json.loads(manifest_path.read_text(encoding='utf-8'))
-            materials=manifest.get('materials',{});skipped=manifest.get('skipped',{})
-            native_textures={name for name in vanilla if is_vanilla_material(name)}
-            if manifest.get('format')!='chroma-normal-alpha-4x4-v1':errors.append('Unknown normal-map texture format')
-            if set(materials)&set(skipped) or set(materials)|set(skipped)!=native_textures:
-                errors.append('Normal-map manifest must list every supported vanilla material exactly once')
-            for name in (set(materials)|set(skipped)) & native_textures:
-                allowed.add(name.removeprefix('assets/minecraft/'))
-                if name in materials:
-                    allowed.add((name+'.mcmeta').removeprefix('assets/minecraft/'))
-                    if materials[name]!=hashlib.sha256(jar.read(name)).hexdigest():
-                        errors.append(f'Normal-map source checksum differs from vanilla: {name}')
-                else:
-                    if name+'.mcmeta' in vanilla:allowed.add((name+'.mcmeta').removeprefix('assets/minecraft/'))
-                    if (root/name).is_file() and (root/name).read_bytes()!=jar.read(name):
-                        errors.append(f'Unconverted translucent texture changed: {name}')
-            clones=set()
-            for identifier in manifest.get('generated_items_original_textures',[]):
-                if not isinstance(identifier,str) or not identifier.startswith('minecraft:'):
-                    errors.append(f'Unexpected protected item model: {identifier}');continue
-                name=f'assets/minecraft/models/{identifier.split(":",1)[1]}.json'
-                if name not in vanilla or not (root/name).is_file():
-                    errors.append(f'Missing native/protected item model: {name}');continue
-                original=json.loads(jar.read(name));changed=json.loads((root/name).read_text(encoding='utf-8'))
-                allowed.add(name.removeprefix('assets/minecraft/'))
-                expected={**original,'textures':dict(original.get('textures',{}))}
-                for layer,texture in changed.get('textures',{}).items():
-                    if texture==original.get('textures',{}).get(layer):continue
-                    prefix='chroma:item/chroma_normal_original/minecraft/'
-                    if layer not in ('layer0','layer1','layer2','layer3','layer4') or not isinstance(texture,str) or not texture.startswith(prefix):
-                        errors.append(f'Unexpected protected item texture: {name}:{layer}');continue
-                    source_name='assets/minecraft/textures/'+texture.removeprefix(prefix)+'.png'
-                    clone_name='assets/chroma/textures/'+texture.split(':',1)[1]+'.png'
-                    if source_name not in materials:
-                        errors.append(f'Protected item texture is not an encoded material: {source_name}');continue
-                    expected['textures'][layer]=texture
-                    for suffix in ('','.mcmeta'):
-                        if source_name+suffix not in vanilla:continue
-                        clones.add(clone_name+suffix)
-                        clone_path=root/(clone_name+suffix)
-                        if not clone_path.is_file() or clone_path.read_bytes()!=jar.read(source_name+suffix):
-                            errors.append(f'Original item texture was not preserved: {clone_name+suffix}')
-                if changed!=expected:errors.append(f'Protected item model changes geometry: {name}')
-            clone_root=root/'assets/chroma/textures/item/chroma_normal_original'
-            actual_clones={p.relative_to(root).as_posix() for p in clone_root.rglob('*') if p.is_file()} if clone_root.exists() else set()
-            if actual_clones!=clones:errors.append(f'Unexpected original item texture clones: {actual_clones^clones}')
+        if (root/'assets/chroma/normal_maps.json').exists():
+            errors.append('Shared height atlas must not include the retired diffuse normal bake')
+        if (root/'assets/chroma/textures/item/chroma_normal_original').exists():
+            errors.append('Shared height atlas must not include copies of native item diffuse textures')
     if mcfiles!=allowed:errors.append(f'Unexpected Minecraft overrides: {mcfiles^allowed}')
     chain=json.loads((root/'assets/minecraft/post_effect/end_of_frame.json').read_text(encoding='utf-8'))
     targets=chain['targets'];available={'minecraft:main'};dimensions={}
@@ -166,17 +124,31 @@ def main():
                 # before this frame writes them. Persistent phase targets are
                 # still scheduled before consumers; persistence alone is not
                 # permission to read arbitrary stale frame data.
-                history = shadow_build and target in ('voxel_history','voxel_meta_history','shadow_map_history','shadow_meta_history') and targets[target].get('persistent')
+                history = shadow_build and targets.get(target, {}).get('persistent') and (
+                    target in ('voxel_history', 'voxel_meta_history') or
+                    (target == 'shadow_history' and output == 'shadow_jobs' and
+                     pas['fragment_shader'] == 'chroma:post/shadow_jobs'))
                 if target not in available and not history:errors.append(f'Target read before this frame writes it: {target}')
             elif 'location' in inp:
-                # Exact 26.3 PostChain expands these to textures/effect/<id>.png.
+                # Minecraft PostChain expands these to textures/effect/<id>.png.
                 ns,name=inp['location'].split(':',1)
                 rel=f'assets/{ns}/textures/effect/{name}.png';references+=1
                 if not (root/rel).is_file() and rel not in vanilla:errors.append(f'Missing resource: {rel}')
         available.add(output)
-    for target,expected in {'catalog':[2048,1],'counts':[64,1],'indices':[128,1],'colorcache':[128,1],'matdec':[2176,1],'tile_masks':[512,72],'swap':'framebuffer'}.items():
+    for target,expected in {'catalog':[2048,1],'counts':[64,1],'indices':[128,1],'colorcache':[128,1],'matdec':[2176,1],'tile_masks':[512,217],'swap':'framebuffer'}.items():
         if dimensions.get(target)!=expected:errors.append(f'Transport target dimension mismatch: {target}={dimensions.get(target)}, expected {expected}')
-    if 'light_bounds' in targets and dimensions.get('light_bounds')!=[128,1]:errors.append('Light bounds target must have one entry per source (128x1)')
+    if shadow_build:
+        for target, shape in {'light_bounds':[128,3], 'actor_rows':[2,512], 'clear_depth':[512,512],
+                              'shadow_history':[1024,1], 'shadow_world':[1056,528],
+                              'shadow_map':[1056,528], 'penumbra':[1056,528]}.items():
+            if dimensions.get(target) != shape:
+                errors.append(f'{target} must be {shape}, found {dimensions.get(target)}')
+        chain_inputs = {p['output']: {q.get('target') for q in p['inputs']} for p in chain['passes']}
+        for dest, sources in [('actor_rows', {'clear_depth'}), ('shadow_history', {'shadow_meta'}),
+                              ('shadow_map', {'shadow_world', 'actor_rows', 'clear_depth', 'minecraft:main'}),
+                              ('penumbra', {'shadow_world','shadow_map'})]:
+            if not sources <= chain_inputs.get(dest, set()):
+                errors.append(f'Missing live shadow input to {dest}')
     if not chain['passes'] or chain['passes'][-1]['output']!='minecraft:main':errors.append('Final pass does not write the main target')
     atlas=json.loads((root/'assets/minecraft/atlases/items.json').read_text(encoding='utf-8')).get('sources',[])
     expected_sprites={f'chroma:custom/{name}{suffix}' for name in FAMILIES for suffix in ('','_header')}

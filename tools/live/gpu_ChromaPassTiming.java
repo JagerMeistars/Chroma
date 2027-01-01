@@ -13,11 +13,13 @@ import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
+import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
 
 /** Temporary vanilla-audit instrumentation. Never use with Sodium/Axiom or the user's main instance. */
 public final class gpu_ChromaPassTiming {
+    static final String VERSION = "26.4";
     static final String PROPERTY = "chroma.gpu.pass.timing.agent";
     static final int PAIRS = 1024, MAX_SAMPLES = 100000, MAX_POLLS = 256;
     static final StackWalker CALLER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
@@ -29,9 +31,11 @@ public final class gpu_ChromaPassTiming {
 
     static void verify() throws Exception {
         Path actual = mc.gameDirectory.getCanonicalFile().toPath();
-        Path expected = Path.of(System.getProperty("user.home"), "AppData", "Roaming", "PrismLauncher",
-                "instances", "chroma-direct-audit-26.3", "minecraft").toFile().getCanonicalFile().toPath();
+        Path expected = Path.of(System.getenv("APPDATA"), "PrismLauncher",
+                "instances", "chroma-port-audit-26.4", "minecraft").toFile().getCanonicalFile().toPath();
         if (!actual.equals(expected)) throw new SecurityException("Refusing non-isolated game directory: " + actual);
+        String version = SharedConstants.getCurrentVersion().name();
+        if (!version.equals(VERSION)) throw new IllegalStateException("Expected Minecraft " + VERSION + ", found " + version);
         try {
             Class.forName("net.fabricmc.loader.api.FabricLoader", false, mc.getClass().getClassLoader());
             throw new SecurityException("Interface proxy is deliberately unsupported under Fabric/modded Minecraft");
@@ -84,6 +88,16 @@ public final class gpu_ChromaPassTiming {
         return labels;
     }
 
+    private static GpuDevice vulkanDevice() {
+        GpuDevice device = RenderSystem.getDevice();
+        if (!device.getClass().getName().equals("com.mojang.renderpearl.frontend.FrontendGpuDevice"))
+            throw new IllegalStateException("Unexpected or already-wrapped device: " + device.getClass().getName());
+        String backend = device.getDeviceInfo().backendName();
+        if (!backend.equalsIgnoreCase("Vulkan"))
+            throw new IllegalStateException("Vulkan required, running " + backend);
+        return device;
+    }
+
     public static void agentmain(String argument, Instrumentation ignored) throws Exception {
         mc = Minecraft.getInstance(); verify();
         directory = Path.of(argument).toAbsolutePath().normalize(); Files.createDirectories(directory);
@@ -93,8 +107,10 @@ public final class gpu_ChromaPassTiming {
             deviceField = RenderSystem.class.getDeclaredField("DEVICE"); deviceField.setAccessible(true);
             if (deviceField.getType() != GpuDevice.class || Modifier.isFinal(deviceField.getModifiers()))
                 throw new IllegalStateException("Unexpected RenderSystem.DEVICE contract");
+            var info = (com.mojang.renderpearl.api.device.DeviceInfo) onThread(() -> vulkanDevice().getDeviceInfo());
             running = true;
             write(directory.resolve("ready.json"), Map.of("ok", true, "pid", ProcessHandle.current().pid(),
+                    "minecraft", VERSION, "backend", info.backendName(), "gpu", info.name(),
                     "gameDirectory", mc.gameDirectory.getCanonicalPath(), "deviceModified", false,
                     "method", "Native GPU timestamp pairs around selected render passes; no GPU wait, frame setting changes, or resource-pack changes"));
             Thread worker = new Thread(gpu_ChromaPassTiming::work, "Chroma isolated GPU pass timing");
@@ -144,9 +160,7 @@ public final class gpu_ChromaPassTiming {
                 || warmup < 0 || warmup > 30 || seconds < 1 || seconds > 30) throw new IllegalArgumentException("Unique safe name, warmup 0-30, duration 1-30 seconds required");
         if (Files.exists(directory.resolve(name + ".json"))) throw new IllegalArgumentException("Result already exists");
         if (mc.level == null || mc.isPaused()) throw new IllegalStateException("Unpaused loaded audit world required");
-        GpuDevice original = RenderSystem.getDevice();
-        if (!original.getClass().getName().equals("com.mojang.renderpearl.frontend.FrontendGpuDevice"))
-            throw new IllegalStateException("Unexpected or already-wrapped device: " + original.getClass().getName());
+        GpuDevice original = vulkanDevice();
         Map<String, String> labels = activeLabels();
         double period = original.getDeviceInfo().timestampPeriod();
         if (!Double.isFinite(period) || period <= 0) throw new IllegalStateException("No positive timestamp period");
@@ -188,6 +202,7 @@ public final class gpu_ChromaPassTiming {
         final ArrayDeque<Integer> free = new ArrayDeque<>(); final ArrayDeque<Sample> pending = new ArrayDeque<>();
         final ArrayList<Sample> samples = new ArrayList<>(); final IdentityHashMap<CommandEncoder, CommandEncoder> encoders = new IdentityHashMap<>();
         final long start, end; long submit, dropped, stopTime; String reason = "", error;
+        long readCalls, readTotalNs, readMaxNs;
         boolean accepting = true, restored, poolClosed; volatile boolean complete, saved;
         Map<String, Object> initial = Map.of(); Runnable restore = () -> { };
 
@@ -254,15 +269,35 @@ public final class gpu_ChromaPassTiming {
         }
 
         void poll() {
-            for (int i = 0; i < MAX_POLLS && !pending.isEmpty(); i++) {
-                Sample sample = pending.peek(); if (!sample.ended) return;
-                // Native GL checks QUERY_RESULT_AVAILABLE; Vulkan uses availability, without WAIT.
-                // Retire a pair only after BOTH results are present; never reset an in-flight slot.
-                OptionalLong[] values = pool.getValues(sample.pair * 2, 2);
-                if (values[0].isEmpty() || values[1].isEmpty()) return;
-                long ticks = values[1].getAsLong() - values[0].getAsLong();
-                if (ticks < 0) { fail(new IllegalStateException("Non-monotonic GPU timestamp")); return; }
-                sample.gpuNs = ticks * period; pending.remove(); free.add(sample.pair); samples.add(sample);
+            int retired = 0;
+            while (retired < MAX_POLLS && !pending.isEmpty()) {
+                int firstPair = pending.peek().pair;
+                int count = 0;
+                for (Sample sample : pending) {
+                    // Split a read at the query ring wrap or an in-flight recording.
+                    if (!sample.ended || sample.pair != firstPair + count || count + retired == MAX_POLLS) break;
+                    count++;
+                }
+                if (count == 0) return;
+
+                // Minecraft's Vulkan read requests availability and never sets WAIT.
+                // Retire only a contiguous prefix with both timestamps present.
+                long before = System.nanoTime();
+                OptionalLong[] values = pool.getValues(firstPair * 2, count * 2);
+                long elapsed = System.nanoTime() - before;
+                readCalls++;
+                readTotalNs += elapsed;
+                readMaxNs = Math.max(readMaxNs, elapsed);
+                for (int offset = 0; offset < count * 2; offset += 2) {
+                    if (values[offset].isEmpty() || values[offset + 1].isEmpty()) return;
+                    long ticks = values[offset + 1].getAsLong() - values[offset].getAsLong();
+                    if (ticks < 0) { fail(new IllegalStateException("Non-monotonic GPU timestamp")); return; }
+                    Sample sample = pending.remove();
+                    sample.gpuNs = ticks * period;
+                    free.add(sample.pair);
+                    samples.add(sample);
+                    retired++;
+                }
             }
         }
 
@@ -314,11 +349,16 @@ public final class gpu_ChromaPassTiming {
         }
         var out = new LinkedHashMap<String, Object>(s.status());
         out.put("state", "saved");
-        out.put("ok", s.error == null && s.restored && s.pending.isEmpty() && s.dropped == 0 && !s.samples.isEmpty());
+        var missingPasses = s.labels.keySet().stream().filter(key -> !summaries.containsKey(key)).sorted().toList();
+        out.put("ok", s.error == null && s.restored && s.pending.isEmpty() && s.dropped == 0 && missingPasses.isEmpty());
+        out.put("missingPasses", missingPasses);
+        out.put("cpuQueryReadout", Map.of("calls", s.readCalls, "totalMs", s.readTotalNs / 1e6,
+                "maxCallMs", s.readMaxNs / 1e6, "meanCallUs", s.readCalls == 0 ? 0.0 : s.readTotalNs / (s.readCalls * 1e3),
+                "pairsRetiredPerCall", s.readCalls == 0 ? 0.0 : (double) s.samples.size() / s.readCalls));
         out.put("startedUtc", s.startedUtc); out.put("warmupSeconds", s.warmup); out.put("sampleSeconds", s.seconds);
         out.put("timestampPeriodNs", s.period); out.put("initialState", s.initial); out.put("passes", summaries);
-        out.put("method", "GPU timestamp pairs immediately before createRenderPass and after close, resolved asynchronously at subsequent Chroma chain starts and between frames. Only the direct native PostPass caller receives a timed encoder; native presentation receives its original concrete encoder. Includes pass attachment work. No GPU completion wait or pixel readback.");
-        out.put("limits", "Instrumented diagnostic, not uninstrumented FPS. Post-chain groups need not equal displayed frames. Only Chroma PostPass is intercepted; native OIT/presentation is not measured. Passes are selected from active end_of_frame at start: do not reload packs mid-capture. World-filter and entity-screen work share the shade pass and require separate controls to distinguish them.");
+        out.put("method", "GPU timestamp pairs immediately before createRenderPass and after close, resolved asynchronously at subsequent Chroma chain starts and between frames. Only the direct native PostPass caller receives a timed encoder; native presentation receives its original concrete encoder. Includes pass attachment work. Contiguous query pairs are read in batches without a GPU completion wait or pixel readback.");
+        out.put("limits", "Use a separate capture for uninstrumented FPS. Query readout time covers only getValues calls. Post-chain groups need not equal displayed frames. Only Chroma PostPass is intercepted; native OIT/presentation is not measured. Passes are selected from active end_of_frame at start: do not reload packs mid-capture. World-filter and entity-screen work share the shade pass and require separate controls to distinguish them.");
         out.put("csv", directory.resolve(s.name + ".csv").toString()); write(directory.resolve(s.name + ".json"), out);
     }
 

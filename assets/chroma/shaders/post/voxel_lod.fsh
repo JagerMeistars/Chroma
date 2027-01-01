@@ -10,8 +10,7 @@ layout(location = 14) flat in uint frame;
 layout(location = 0) out vec4 fragColor;
 
 uint readWord(ivec2 pixel) {
-    uvec4 b = uvec4(texelFetch(InSampler, pixel, 0) * 255.0 + 0.5);
-    return b.r | (b.g << 8u) | (b.b << 16u) | (b.a << 24u);
+    return packUnorm4x8(texelFetch(InSampler,pixel,0));
 }
 uint reducePairs(uint word) {
     // Only the high bit of each 2-bit confidence means occupied (levels 2/3).
@@ -23,12 +22,12 @@ uint reducePairs(uint word) {
     return v | (v << 1u);
 }
 void main() {
-    if (textureSize(InSampler, 0).y == 16384) {
+    if (textureSize(InSampler, 0).y == 2048) {
         if (cameraValid == 0) discard;
-        // Dynamic base: four observed surface records per quarter-cell. Upper levels
+        // Dynamic base: observed surface data per half-cell. Upper levels
         // retain the compact two-bit confidence layout used by the DDA.
         ivec2 p = ivec2(gl_FragCoord.xy);
-        ivec3 first = ivec3((p.x % 8) * 32, p.y * 2, (p.x / 8) * 2);
+        ivec3 first = ivec3((p.x % 4) * 32, p.y * 2, (p.x / 4) * 2);
         ivec3 origin = chromaVoxOrigin();
         ivec3 firstWorld = origin + ((first - origin) & (CHROMA_VOX_N - 1));
         bool sameWindow = all(equal(origin, previousOrigin));
@@ -36,22 +35,17 @@ void main() {
         // unchanged window, every child keeps its world identity even when
         // this storage word crosses the window's toroidal X boundary.
         bool retained = historyValid != 0 && sameWindow;
-        // Origins are multiples of four and this group starts at even Z, so
-        // both Z children share z>>3. The acquisition phase is X-independent.
-        bool updateSlice = chromaVoxUpdateSlice(firstWorld, frame)
-            || chromaVoxUpdateSlice(firstWorld + ivec3(0, 1, 0), frame);
+        // Both Y children, both Z children and all 32 X cells share a phase.
+        bool updateSlice = chromaVoxUpdateSlice(firstWorld, frame);
         if (retained && !updateSlice) discard;
         uint result = 0u;
         for (int i = 0; i < 16; ++i) {
             bool occupied = false;
-            for (int child = 0; child < 8; ++child) {
-                ivec3 v = first + ivec3(i * 2 + (child & 1), (child >> 1) & 1, child >> 2);
-                ivec2 record = chromaVoxSurfaceTexel(v, 0);
-                for (int slot = 0; slot < 4; ++slot) {
-                    uint word = readWord(record + ivec2(slot, 0));
-                    occupied = occupied || (word & 0x80000000u) != 0u
-                        || ((word & 0x40000000u) != 0u && ((word >> 14u) & 65535u) != 0u);
-                }
+            for (int child=0; child<2; ++child) {
+                ivec3 v=first+ivec3(i*2+0,child&1,0);
+                ivec2 record=chromaVoxSurfaceTexel(v,0);
+                vec4 flags=textureGather(InSampler,(vec2(record)+1.0)/vec2(1024.0,2048.0),3);
+                occupied=occupied||any(greaterThan(flags,vec4(63.5/255.0)));
             }
             if (occupied) result |= 3u << uint(i * 2);
         }

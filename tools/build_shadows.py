@@ -1,4 +1,4 @@
-"""Build Chroma 26.3. Experimental builds require an explicit output path."""
+"""Build Chroma 26.4. Experimental builds require an explicit output path."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -8,6 +8,7 @@ from build import ROOT, pack_files
 
 CHAIN = 'assets/minecraft/post_effect/end_of_frame.json'
 CONFIG = 'assets/chroma/shaders/include/shadow_config.glsl'
+DEFAULT_OUTPUT = ROOT / 'dist' / 'Chroma-26.4.zip'
 
 
 def target_input(name, target, **kwargs):
@@ -55,7 +56,7 @@ def configure(chain, volume=None):
                 target_input('SurfaceNormal','surface_normal'),
                 target_input('MainColor','minecraft:main'),
                 target_input('MatDec','matdec'), target_input('Catalog','catalog'),
-                target_input('VacancyDepth','vacancy_depth')], vertex='chroma:post/voxel_update'),
+                target_input('VacancyDepth','vacancy_depth')], vertex='chroma:post/voxel_phase'),
             render_pass('voxel_meta','voxel_meta',[
                 target_input('Meta','voxel_meta_history'), target_input('MatDec','matdec')]),
             render_pass('voxel_lod','voxel_lod1',[
@@ -73,7 +74,7 @@ def configure(chain, volume=None):
         chain['passes'][at:at] = [
             render_pass('voxel_history','voxel_history',[
                 target_input('In','voxel'), target_input('MatDec','matdec'),
-                target_input('Meta','voxel_meta_history')], vertex='chroma:post/voxel_update'),
+                target_input('Meta','voxel_meta_history')], vertex='chroma:post/voxel_phase'),
             render_pass('copy','voxel_meta_history',[target_input('In','voxel_meta')]),
         ]
     for name,width,height in (('shadow_map',2048,1024),('shadow_map_history',2048,1024),
@@ -99,6 +100,9 @@ def configure(chain, volume=None):
         shade['inputs'].append(target_input('Surface', 'shadow_surface'))
     shade['inputs'].append(target_input('Shadow','shadow_map'))
     shade['inputs'].extend(voxel_inputs[:1] if volume else voxel_inputs[:2])
+    if not volume:
+        # Keep the same sampler order as the packaged Dynamic graph.
+        shade['inputs'].sort(key=lambda binding: binding['sampler_name'] == 'LightBounds')
     chain['passes'][-1:-1]=[
         render_pass('copy','shadow_map_history',[target_input('In','shadow_map')]),
         render_pass('copy','shadow_meta_history',[target_input('In','shadow_meta')])]
@@ -115,7 +119,7 @@ def main():
     parser.add_argument('--debug', action='store_true', help='Diagnostic grayscale source visibility')
     args = parser.parse_args()
     if (args.static_volume or args.debug) and not args.output:
-        parser.error('Experimental builds require --output; the release is Chroma-26.3.zip')
+        parser.error(f'Experimental builds require --output; the release is {DEFAULT_OUTPUT.name}')
     volume = json.loads((args.static_volume/'metadata.json').read_text()) if args.static_volume else None
     source_chain = json.loads((ROOT/CHAIN).read_text())
     chain = configure(source_chain, volume) if volume or args.prepare_dynamic else source_chain
@@ -125,8 +129,7 @@ def main():
     replacements = {CHAIN: (json.dumps(chain,indent=2)+'\n').encode()}
     kind = 'Static' if volume else 'Dynamic'
     meta = json.loads((ROOT/'pack.mcmeta').read_text(encoding='utf-8'))
-    title = 'Chroma 26.3' + (' Static' if volume else '') + (' Debug' if args.debug else '')
-    meta['pack']['description'] = title
+    meta['pack']['description'] += (' Static' if volume else '') + (' Debug' if args.debug else '')
     replacements['pack.mcmeta'] = (json.dumps(meta, ensure_ascii=False, indent=2)+'\n').encode()
     config = (ROOT/CONFIG).read_text()
     if args.debug:
@@ -141,7 +144,7 @@ def main():
             replacements[f'assets/chroma/textures/effect/shadows/{name}.png'] = (args.static_volume/(name+'.png')).read_bytes()
         replacements['docs/shadow-world.json'] = (args.static_volume/'metadata.json').read_bytes()
     replacements[CONFIG] = config.encode()
-    out = args.output or ROOT/'dist'/'Chroma-26.3.zip'
+    out = args.output or DEFAULT_OUTPUT
     out.parent.mkdir(parents=True,exist_ok=True)
     with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
         for path in pack_files():

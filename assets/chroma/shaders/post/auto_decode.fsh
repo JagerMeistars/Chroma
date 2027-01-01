@@ -23,6 +23,18 @@ void main() {
         else if (field == 6) value = chromaRawWord(MainSampler, address, 0) & 7u;
         else if (field <= 9) value = floatBitsToUint(chromaAutoOctDecode(chromaRawWord(MainSampler, address, 5))[field - 7]);
         else if (field == 11) value = uint(address);
+        else if (field>=13) {
+            vec3 pos=vec3(uintBitsToFloat(chromaRawWord(MainSampler,address,1)),
+                          uintBitsToFloat(chromaRawWord(MainSampler,address,2)),
+                          uintBitsToFloat(chromaRawWord(MainSampler,address,3)));
+            int col=17+3*(field-13);
+            vec3 axis=vec3(uintBitsToFloat(chromaHeaderWord(MainSampler,col)),
+                           uintBitsToFloat(chromaHeaderWord(MainSampler,col+1)),
+                           uintBitsToFloat(chromaHeaderWord(MainSampler,col+2)));
+            float world=dot(pos,axis)-CameraOffset[field-13];
+            float integral=floor(world);
+            value=floatBitsToUint(integral+floor((world-integral)*4096.0+0.5)/4096.0+CameraOffset[field-13]);
+        }
         else if (field == 12) {
             float intensity = chromaAutoUnpackScales(chromaRawWord(MainSampler, address, 4)).y;
             int shape = int(chromaRawWord(MainSampler, address, 0) & 7u);
@@ -32,7 +44,12 @@ void main() {
     } else if (t == 42) {
         for (int i = 0; i < 64; ++i) value += chromaAutoDecode(texelFetch(CountsSampler, ivec2(i, 0), 0));
     } else if (t == 43) {
-        value = chromaHeaderValid(MainSampler) ? chromaHeaderWord(MainSampler, 26) : 0u;
+        // Indices are in ascending packet order. The last compact record
+        // bounds cleanup unless more than 128 packets are present.
+        uint count=0u;
+        for(int i=0;i<64;++i) count+=packUnorm4x8(texelFetch(CountsSampler,ivec2(i,0),0));
+        if(count>uint(CHROMA_LAMPS)) value=65535u;
+        else if(count>0u) value=packUnorm4x8(texelFetch(IndicesSampler,ivec2(int(count)-1,0),0))-1u;
     } else if (t < 42 && chromaHeaderValid(MainSampler)) {
         if (t == 0) value = 1u;
         else if (t <= 16) value = chromaHeaderWord(MainSampler, t);

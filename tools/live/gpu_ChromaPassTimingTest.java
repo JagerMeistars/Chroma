@@ -15,10 +15,14 @@ public final class gpu_ChromaPassTimingTest {
     static final String LABEL = "Post pass minecraft:end_of_frame/7";
     static final class Pool implements GpuQueryPool {
         final OptionalLong[] values; final List<String> events; boolean closed;
+        final List<String> reads = new ArrayList<>();
         Pool(int size, List<String> events) { values = new OptionalLong[size]; Arrays.fill(values, OptionalLong.empty()); this.events = events; }
         public int size() { return values.length; }
         public OptionalLong getValue(int i) { return values[i]; }
-        public OptionalLong[] getValues(int first, int count) { return Arrays.copyOfRange(values, first, first + count); }
+        public OptionalLong[] getValues(int first, int count) {
+            reads.add(first + ":" + count);
+            return Arrays.copyOfRange(values, first, first + count);
+        }
         public void close() { closed = true; events.add("pool-close"); }
     }
     static final class Fixture {
@@ -42,7 +46,7 @@ public final class gpu_ChromaPassTimingTest {
         final gpu_ChromaPassTiming.Session session = new gpu_ChromaPassTiming.Session("cpu", original, pool,
                 Map.of(LABEL, "chroma:post/voxel_update"), 2.0, 0, 10, () -> time[0]);
         Fixture() { session.restore = () -> { restores++; session.restored = true; }; session.callerAllowed = () -> isPostPass; }
-        RenderPass pass(String label) { return session.device.createCommandEncoder().createRenderPass((Supplier<String>) () -> label, null, Optional.empty()); }
+        RenderPass pass(String label) { return session.device.createCommandEncoder().createRenderPass((Supplier<String>) () -> label, null, (GpuTextureView) null, new GpuTextureView[0]); }
     }
 
     static void surfaceContract() throws Exception {
@@ -95,6 +99,26 @@ public final class gpu_ChromaPassTimingTest {
         check(f.restores == 1 && !f.session.accepting && !f.pool.closed, "duration restores before asynchronous drain");
         f.time[0] += 5_000_000_000L; f.session.maintain(); check(f.pool.closed && f.session.complete, "bounded drain timeout closes pool");
 
+        Fixture batch = new Fixture();
+        batch.pass(LABEL).close();
+        batch.pass(LABEL).close();
+        batch.pool.reads.clear();
+        for (int idx = 0; idx < 4; idx++) batch.pool.values[idx] = OptionalLong.of(idx * 10L);
+        batch.session.poll();
+        check(batch.pool.reads.equals(List.of("0:4")) && batch.session.samples.size() == 2,
+                "contiguous completed pairs should use one native read");
+        // Reuse wraps the ring. A later available result cannot free a still-in-flight head.
+        batch.pass(LABEL).close();
+        batch.pass(LABEL).close();
+        batch.pool.values[1] = OptionalLong.of(10);
+        batch.pool.values[2] = OptionalLong.of(20);
+        batch.pool.values[3] = OptionalLong.of(30);
+        batch.session.poll();
+        check(batch.session.pending.size() == 2, "batch must retain unresolved pairs");
+        batch.pool.values[0] = OptionalLong.of(0);
+        batch.session.poll();
+        check(batch.session.samples.size() == 4, "batch retires both once head is available");
+
         Fixture g = new Fixture(); g.drawFailure = true;
         try (RenderPass pass = g.pass(LABEL)) { pass.draw(3, 1, 0, 0); throw new AssertionError("expected native failure"); }
         catch (RuntimeException error) { check(error == g.nativeError, "underlying exception identity preserved"); }
@@ -107,6 +131,6 @@ public final class gpu_ChromaPassTimingTest {
         check(i.session.pending.isEmpty(), "warmup does not emit timestamps");
         i.session.stop("requested"); i.session.maintain();
         check(i.pool.closed && i.session.complete && i.restores == 1, "empty stop closes once");
-        System.out.println("PASS CPU-only pass timing: real FrontendGpuSurface rejection/regression, caller gate, labels, delegation, order, period, nonblocking availability, bounded ring/drain, native failure, restoration, warmup");
+        System.out.println("PASS CPU-only pass timing: real FrontendGpuSurface rejection/regression, caller gate, labels, delegation, order, period, batched nonblocking availability, bounded ring/drain, native failure, restoration, warmup");
     }
 }

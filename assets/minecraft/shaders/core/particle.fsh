@@ -6,8 +6,6 @@
 #include <minecraft:oit.glsl>
 #include <chroma:shadow_config.glsl>
 
-#include <chroma:normal_material.glsl>
-
 uniform sampler2D Sampler0;
 
 layout(location = 0) in float sphericalVertexDistance;
@@ -20,20 +18,17 @@ layout(location = 0) out vec4 fragColor;
 #endif
 
 vec4 calculateFinalColor(vec4 color) {
+    color = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+
     #ifdef OIT_ACCUMULATE
     color = sampleColorForAccumulation(color);
-    vec4 fogColor = vec4(FogColor.rgb * color.a, FogColor.a);
-    #else
-    vec4 fogColor = FogColor;
     #endif
-    return apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, fogColor);
+
+    return color;
 }
 
-layout(location = 4) flat in ivec2 chromaMaterialPhase;
-
 void main() {
-    ChromaMaterial chromaMaterial = chromaSampleMaterial(Sampler0, texCoord0, texture(Sampler0, texCoord0), chromaMaterialPhase);
-    vec4 color = chromaMaterial.color * vertexColor * ColorModulator;
+    vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
     if (color.a < 0.1) {
         discard;
     }

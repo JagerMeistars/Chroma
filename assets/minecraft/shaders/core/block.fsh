@@ -6,7 +6,7 @@
 #include <minecraft:oit.glsl>
 
 #include <minecraft:projection.glsl>
-#include <chroma:normal_material.glsl>
+#include <chroma:height_material.glsl>
 
 uniform sampler2D Sampler0;
 
@@ -20,23 +20,19 @@ layout(location = 0) out vec4 fragColor;
 #endif
 
 vec4 calculateFinalColor(vec4 color) {
+    color = apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, FogColor);
+
     #ifdef OIT_ACCUMULATE
     color = sampleColorForAccumulation(color);
-    vec4 fogColor = vec4(FogColor.rgb * color.a, FogColor.a);
-    #else
-    vec4 fogColor = FogColor;
     #endif
 
-    return apply_fog(color, sphericalVertexDistance, cylindricalVertexDistance, FogEnvironmentalStart, FogEnvironmentalEnd, FogRenderDistanceStart, FogRenderDistanceEnd, fogColor);
+    return color;
 }
-
-layout(location = 5) flat in ivec2 chromaMaterialPhase;
 
 layout(location = 4) in vec3 chromaMaterialEye;
 
 void main() {
-    ChromaMaterial chromaMaterial = chromaSampleMaterial(Sampler0, texCoord0, texture(Sampler0, texCoord0), chromaMaterialPhase);
-    vec4 color = chromaMaterial.color * vertexColor * ColorModulator;
+    vec4 color = texture(Sampler0, texCoord0) * vertexColor * ColorModulator;
     #ifdef ALPHA_CUTOUT
     if (color.a < ALPHA_CUTOUT) {
         discard;
@@ -56,8 +52,7 @@ void main() {
     if (ALPHA_CUTOUT >= 0.5)
     #endif
     if (ProjMat[2][3] != 0.0)
-        fragColor.a = chromaMaterial.mapped ? chromaMaterialAlpha(chromaMaterial,
-            chromaMaterialEye, texCoord0, transpose(mat3(ModelViewMat))) : 1.0;
+        fragColor.a = chromaHeightMaterialAlpha(Sampler0, texCoord0, chromaMaterialEye, transpose(mat3(ModelViewMat)));
     #endif
     #endif
 }

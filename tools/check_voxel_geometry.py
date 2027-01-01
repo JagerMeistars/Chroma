@@ -287,7 +287,11 @@ def check():
     assert 'if (abs(planeOffset) > planeLimit) return;' in source
     assert 'void observeBox(' in source and 'clearPlane' not in source
     clear = source.index('if (!positive && any(hadPlane)')
-    assert source.index('observeBox(chromaVoxCentre(voxel)') < clear < source.index('bool refine = positive || any(hadPlane);')
+    centre = source.index('vec3 centre = chromaVoxCentre(voxel);')
+    observe = source.index('observeBox(centre, CHROMA_VOX_CELL, voxel,')
+    cull = source.index('if (any(greaterThan(side - clip.w, voxelFrustumExtent + margin)))')
+    assert centre < cull < observe < clear < source.index('bool refine = positive || any(hadPlane);')
+    assert 'if (retained) discard;' in source[cull:source.index('uvec4 records =', cull)]
     assert 'footprintVacant(voxel, cameraProj, cameraInvProj, cameraRot, size)' in source[clear:clear + 250]
     assert 'fragColor = vec4(0.0); return;' in source[clear:clear + 250]
     assert 'clearObservedAir' not in source, 'Surface retention no longer uses coarse eye-depth confidence decay'

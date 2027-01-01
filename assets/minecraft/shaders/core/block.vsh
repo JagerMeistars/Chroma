@@ -21,18 +21,11 @@ layout(location = 2) out vec4 vertexColor;
 layout(location = 3) out vec2 texCoord0;
 
 layout(location = 4) out vec3 chromaMaterialEye;
-layout(location = 5) flat out ivec2 chromaMaterialPhase;
-uniform sampler2D Sampler0;
 
 void main() {
     vec3 pos = Position + ModelOffset;
     gl_Position = ProjMat * ModelViewMat * vec4(pos, 1.0);
     chromaMaterialEye = (ModelViewMat * vec4(pos, 1.0)).xyz;
-    // Atlas mip 0/1 padding can shift the sprite off the 4x4 grid.
-    // Native pixel-aligned model UVs retain that phase at every vertex.
-    chromaMaterialPhase = textureSize(Sampler0, 2).x > 0 ? ivec2(0) :
-        (ivec2(round(UV0 * vec2(textureSize(Sampler0, 0)))) & ivec2(3));
-
     sphericalVertexDistance = fog_spherical_distance(pos);
     cylindricalVertexDistance = fog_cylindrical_distance(pos);
     #ifndef OIT_ALPHA_ONLY

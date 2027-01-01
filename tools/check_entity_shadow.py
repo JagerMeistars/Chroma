@@ -36,7 +36,7 @@ def project(m,p):return project_clip(mv(m,(*p,1.)))
 def unproject(inv,uv,depth):return transform(inv,(uv[0]*2-1,uv[1]*2-1,depth))
 def smooth(a,b,x):
     t=max(0.,min(1.,(x-a)/(b-a)));return t*t*(3-2*t)
-def tag(alpha):return math.floor(alpha*255+.5)==1
+def tag(alpha):return abs(alpha-254/255)<.5/255
 
 # Infinite reversed-Z projection composed with an arbitrary native bob transform.
 P=((1.05,0.,0.,0.),(0.,1.8666666666667,0.,0.),(0.,0.,0.,.05),(0.,0.,-1.,0.))
@@ -122,12 +122,12 @@ def trace(receiver,normal,light,proj,sample,receiver_tag=False,world=1.,maximum=
 
 def contracts():
     shader=(ROOT/'assets/chroma/shaders/include/entity_shadow.glsl').read_text()
-    shade=(ROOT/'assets/chroma/shaders/post/shade.fsh').read_text()
-    vertex=(ROOT/'assets/chroma/shaders/post/shade.vsh').read_text()
+    shade=(ROOT/'assets/chroma/shaders/include/evaluate.glsl').read_text()
+    vertex=(ROOT/'assets/chroma/shaders/include/grid_vertex.glsl').read_text()
     config=(ROOT/'assets/chroma/shaders/include/shadow_config.glsl').read_text()
     for token in ('CHROMA_ENTITY_SHADOWS == 2 && CHROMA_TRANSPARENT_DEPTH_MASK',
                   'clamp(CHROMA_ENTITY_SHADOW_STEPS, 1, 24)', 'const float thickness = 0.15',
-                  'cameraProj * vec4(origin, 1.0)', 'int(floor(alpha * 255.0 + 0.5)) == 1',
+                  'cameraProj * vec4(origin, 1.0)', 'chromaEntityShadowTag(',
                   'depth < projected.z', 'gap > thickness',
                   'if (!entity) return 1.0;', 'refine < 4', 'behind != previousBehind', 'refinementBudget = 8', 'refinementBudget -= 4',
                   'chromaAutoHeaderPixel', 'chromaCatalogHas', 'ponytail:'):
@@ -145,13 +145,15 @@ def contracts():
     assert shader.count('reconstructEyePosAt(')==2
     assert 'layout(location = 6) flat in mat4 cameraProj;' in shade
     assert 'layout(location = 6) flat out mat4 cameraProj;' in vertex
-    miss=shade.split('if (any(notEqual(shadowSource, previousShadowSource))) {',1)[1].split('previousShadowSource = shadowSource;',1)[0]
-    assert miss.index('chromaShadow(')<miss.index('chromaEntityShadow(')
-    assert 'previousVisibility > 0.0 && !entityReceiver' in miss
-    assert 'chromaEntityShadow(lightReceiver, normal, lPos, frameSize)' in miss
-    assert 'previousVisibility *= chromaEntityShadow' in miss
+    # The optional mode-2 reference still runs after world visibility.
+    # Mode 3 uses current-frame model coverage in the lamp atlas.
+    assert shade.index('visibility=chromaShadow(') < shade.index('visibility*=chromaEntityShadow(')
+    assert 'visibility>0.0&&!entityReceiver' in shade
+    assert 'chromaEntityShadow(lightReceiver,normal,chromaMdLampEyeOf(MatDecSampler,k),frameSize)' in shade
+    assert 'if(model) visibility=chromaModelShadow(' in shade
+    assert 'if (!model) worldReceiver = chromaShadowReceiver(' in shade
     assert '#include <chroma:entity_shadow.glsl>' in shade
-    for name,value in (('CHROMA_ENTITY_SHADOWS','1'),('CHROMA_ENTITY_SHADOW_DISTANCE','4.0'),('CHROMA_ENTITY_SHADOW_STEPS','24')):
+    for name,value in (('CHROMA_ENTITY_SHADOWS','3'),('CHROMA_ENTITY_SHADOW_DISTANCE','4.0'),('CHROMA_ENTITY_SHADOW_STEPS','24')):
         assert re.search(r'#define\s+'+name+r'\s+'+re.escape(value)+r'\b',config),(name,value)
 
 
@@ -159,7 +161,7 @@ def check_comb():
     global SIZE
     old_size=SIZE;n=(0.,1.,0.);light=(0.,2.,-4.)
     floor=((0.,-2.,0.),n,lambda p:True,1.)
-    body=((0.,-.5,0.),n,lambda p:abs(p[0])<1 and -8<p[2]<-3,1/255)
+    body=((0.,-.5,0.),n,lambda p:abs(p[0])<1 and -8<p[2]<-3,254/255)
     receivers=[(0.,-2.,-10+i*.01) for i in range(501)]
     # Independent exact segment-plane oracle: all501 receiver rays intersect
     # the finite plane within3blocks; receiver camera rays do not hit the body.
@@ -181,7 +183,7 @@ def check_comb():
             assert new_lit==0 and max(new)<1e-9,(new_lit,max(new))
             # A genuine broad cutout at the exact crossing is still clear;
             # depth discontinuities must not be bridged as a filled surface.
-            hole=(*body[:2],lambda p:body[2](p) and abs(p[2]+5.875)>.4,1/255)
+            hole=(*body[:2],lambda p:body[2](p) and abs(p[2]+5.875)>.4,254/255)
             assert trace((0.,-2.,-7.),n,light,P,raster(P,[floor,hole]))[0]==1.
         else:
             # Known ceiling: coarse native pixels still staircase at grazing
@@ -250,7 +252,7 @@ def main():
         assert old_status==new_status
     n=(0.,0.,1.);receiver=(1.,0.,-5.);light=(-1.,0.,-3.)
     floor=((0.,0.,-5.),n,lambda p:True,1.)
-    body=((0.,0.,-4.),n,lambda p:abs(p[0])<.22 and abs(p[1])<.5,1/255)
+    body=((0.,0.,-4.),n,lambda p:abs(p[0])<.22 and abs(p[1])<.5,254/255)
     planes=[floor,body];sample=raster(P,planes)
     baseline=trace(receiver,n,light,P,sample)
     assert baseline[0]==0. and 'entity' in baseline[2],baseline
@@ -262,15 +264,15 @@ def main():
     assert trace(receiver,n,light,P,sample,world=.25)[0]==0.
     # Ordinary terrain/particle alpha is never a screen caster; a foreground
     # wall hiding the body returns neutral and does not turn opaque into glass.
-    for alpha in (0.,254/255,1.):
+    for alpha in (0.,1/255,1.):
         assert trace(receiver,n,light,P,raster(P,[floor,(*body[:3],alpha)]))[0]==1.
     wall=((0.,0.,-2.),n,lambda p:True,1.)
     assert trace(receiver,n,light,P,raster(P,[floor,body,wall]))[0]==1.
     for z in (-6.,-2.): # behind receiver or beyond source
-        misplaced=((0.,0.,z),n,lambda p:abs(p[0])<.5,1/255)
+        misplaced=((0.,0.,z),n,lambda p:abs(p[0])<.5,254/255)
         assert trace(receiver,n,light,P,raster(P,[floor,misplaced]))[0]==1.
-    assert trace(receiver,n,light,P,lambda p:(1.,1/255))[0]==1. # HUD/OIT sentinel
-    assert trace(receiver,n,light,P,lambda p:(0.,1/255))[0]==1. # sky
+    assert trace(receiver,n,light,P,lambda p:(1.,254/255))[0]==1. # HUD/OIT sentinel
+    assert trace(receiver,n,light,P,lambda p:(0.,254/255))[0]==1. # sky
     assert trace(receiver,n,light,P,sample,maximum=0.)[0]==1.
     assert trace(receiver,n,receiver,P,sample)[0]==1.
     assert trace((10.,0.,-1.),n,(12.,0.,-1.),P,sample)[2]=='offscreen'
@@ -307,7 +309,7 @@ def main():
     for count in (1,16,24,240):
         result=trace(receiver,n,light,P,lambda p:(0.,1.),steps=count)
         assert result[1]<=24 and result[0]==1.
-    assert [i for i in range(256) if tag(i/255)]==[1]
+    assert [i for i in range(256) if tag(i/255)]==[254]
     comb=check_comb()
     print(f'Comb CPU501points (resolution, old false-lit, refined false-lit): {comb};1080row fullycontiguous;640nativepixel ceiling remains.')
     if args.capture:print(f'Native capture replay (pixel, old, refined): {check_capture(args.capture)}')

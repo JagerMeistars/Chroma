@@ -11,7 +11,6 @@ layout(location = 0) out vec4 fragColor;
 void main() {
     if (cameraValid == 0) discard;
     ivec2 p = ivec2(gl_FragCoord.xy);
-    int index = (p.x + 4096 * p.y) >> 2;
     ivec3 wrapped = chromaVoxWrappedFromTexel(p);
     ivec3 origin = chromaVoxOrigin();
     ivec3 voxel = origin + ((wrapped - origin) & (CHROMA_VOX_N - 1));

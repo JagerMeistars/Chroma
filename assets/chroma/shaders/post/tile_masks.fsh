@@ -1,21 +1,29 @@
 #version 450
 #extension GL_ARB_separate_shader_objects : require
-#include <chroma:lighting.glsl>
-#include <chroma:light_bounds.glsl>
-uniform sampler2D LightBoundsSampler;
-layout(location = 1) flat in int cameraValid;
-layout(location = 0) out vec4 fragColor;
-void main() {
-    if (cameraValid == 0) { fragColor = vec4(0.0); return; }
-    int bank = int(gl_FragCoord.x) & 3;
-    ivec2 tile = ivec2(int(gl_FragCoord.x) / 4, int(gl_FragCoord.y));
-    uint mask = 0u;
-    for (int k = bank * 32; k < min((bank + 1) * 32, CHROMA_LAMPS); ++k) {
-        uint packed = chromaBoundsRead(LightBoundsSampler, k);
-        ivec4 r = chromaBoundsRect(packed);
-        if ((packed & (1u << 28u)) != 0u &&
-            all(greaterThanEqual(tile, r.xy)) && all(lessThanEqual(tile, r.zw)))
-            mask |= 1u << uint(k & 31);
+uniform sampler2D BandsSampler;
+layout(location=0) out vec4 fragColor;
+uint word(int x,int y) {
+    return packUnorm4x8(texelFetch(BandsSampler,ivec2(x,y),0));
+}
+void main(){
+    ivec2 p=ivec2(gl_FragCoord.xy);
+    // X stores four 32-lamp bit sets per column. Row 144 stores depth intervals.
+    if(p.y>=145) {
+        if(p.x>=128)discard;
+        uint occupied=0u;
+        for (int i=0;i<4;++i) {
+            uint mask=word(p.x*4+i,2)&word((p.y-145)*4+i,3);
+            if(mask!=0u)occupied|=1u<<uint(i);
+        }
+        fragColor=unpackUnorm4x8(occupied);
+        return;
     }
-    fragColor = chromaBoundsEncode(mask);
+    if(p.y==144) {
+        fragColor=texelFetch(BandsSampler,ivec2(p.x,4),0);
+        return;
+    }
+    bool glow=p.y>=72;
+    int v=(p.y-(glow?72:0))*4+(p.x&3);
+    uint mask=word(p.x,glow?2:0)&word(v,glow?3:1);
+    fragColor=unpackUnorm4x8(mask);
 }
